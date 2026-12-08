@@ -7,6 +7,7 @@ import {
   type AppConfig,
   configExists,
   loadConfig,
+  readRawConfig,
   saveConfig,
 } from './config.js';
 
@@ -124,14 +125,16 @@ export async function runSetup(): Promise<void> {
     console.log('  Could not open browser. Please visit the URL above manually.');
   }
 
-  // Save config
-  const config: AppConfig = {
-    discordToken: discordToken.trim(),
-    discordClientId: discordClientId.trim(),
+  // Save config. Reconfiguring only replaces the bot credentials: every other key already in the
+  // file (profiles, displayMode, model, ...) is kept as written.
+  const config = {
     claudeModel: 'opus',
     permissionMode: 'default',
     logLevel: 'info',
-  };
+    ...readRawConfig(),
+    discordToken: discordToken.trim(),
+    discordClientId: discordClientId.trim(),
+  } as AppConfig;
 
   saveConfig(config);
   console.log('\nConfig saved. Run "agent4discord" to start the bot.');

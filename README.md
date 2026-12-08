@@ -174,6 +174,7 @@ Each profile runs Claude Code with its own `CLAUDE_CONFIG_DIR`, so it uses its o
 1. Log the account in once: `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then `/login`.
 2. Restart the bot. The **Start Session** picker gains an account menu (`default` = `~/.claude`).
 3. Use `/a4d profile <name>` inside a session channel to continue the same conversation on another account.
+   If that account is not logged in, or its Claude Code process does not start, the switch is refused and the session stays where it was.
 4. `#a4d-usage` shows one usage card per account (5h / weekly limits), each polled and backed off on its own.
 
 On startup the bot links `projects`, `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`

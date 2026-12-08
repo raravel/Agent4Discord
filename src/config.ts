@@ -66,10 +66,38 @@ export function loadConfig(): AppConfig {
   };
 }
 
-/** A4D_DISPLAY_MODE env var wins over the config file; missing or unknown values fall back to 'focus'. */
+function parseDisplayMode(value: unknown): DisplayMode | undefined {
+  if (typeof value !== 'string') return undefined;
+  const mode = value.trim().toLowerCase();
+  return mode === 'focus' || mode === 'compact' || mode === 'full' ? mode : undefined;
+}
+
+/**
+ * A valid A4D_DISPLAY_MODE env var wins over the config file. Invalid values are ignored with a
+ * warning (so a typo never overrides a valid file setting); with nothing valid, 'focus'.
+ */
 export function resolveDisplayMode(fromFile: unknown): DisplayMode {
-  const value = process.env['A4D_DISPLAY_MODE'] ?? fromFile;
-  return value === 'full' || value === 'compact' ? value : 'focus';
+  const fromEnv = process.env['A4D_DISPLAY_MODE'];
+  const envMode = parseDisplayMode(fromEnv);
+  if (envMode) return envMode;
+  if (fromEnv) console.warn(`[config] Ignoring A4D_DISPLAY_MODE="${fromEnv}": expected focus, compact or full`);
+
+  const fileMode = parseDisplayMode(fromFile);
+  if (fileMode) return fileMode;
+  if (fromFile !== undefined) console.warn(`[config] Ignoring displayMode ${JSON.stringify(fromFile)}: expected focus, compact or full`);
+  return 'focus';
+}
+
+/** The config file as written, keys untouched; null when missing or not a JSON object. */
+export function readRawConfig(): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function saveConfig(config: AppConfig): void {

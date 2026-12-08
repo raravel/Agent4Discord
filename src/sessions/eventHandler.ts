@@ -2,7 +2,7 @@ import { ChannelType, ThreadAutoArchiveDuration } from 'discord.js';
 import type { Client, TextChannel, ThreadChannel } from 'discord.js';
 import type { SDKAssistantMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { sessionManager } from './sessionManager.js';
-import { chunkMessage } from '../formatters/chunker.js';
+import { chunkMessage, NO_MENTIONS } from '../formatters/chunker.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
 import { StreamHandler } from './streamHandler.js';
 import { ToolProgressHandler } from './toolProgress.js';
@@ -52,6 +52,9 @@ const toolUseThreads = new Map<string, { thread: ThreadChannel; toolName: string
 // Pending tool results that arrived before their thread was created (async race)
 interface PendingResult { block: any; resolve: () => void }
 const pendingResults = new Map<string, PendingResult[]>();
+
+// tool_use ids whose thread is being created; results for them are queued, whatever the display mode
+const threadsInFlight = new Set<string>();
 
 /** Register a thread and flush any pending results that were waiting for it. */
 async function registerToolThread(
@@ -291,72 +294,86 @@ export function setupEventHandlers(client: Client): void {
         [key: string]: any;
       }>;
 
-      // Text blocks are handled by StreamHandler via stream_event.
-      // Only send text here as a fallback if NO stream handler was active.
-      const hadStream = recentlyFinalized.has(channelId) ||
-        activeStreams.has(`${channelId}:text`);
+      // Claim the tool_use ids before the first await, so a result that arrives while a thread
+      // is still being created gets queued even if the display mode changes meanwhile
+      const toolUseBlocks = contentBlocks.filter((b) => b.type === 'tool_use');
+      const toolUseIds: string[] = toolUseBlocks
+        .map((b) => b.id || (b as any).tool_use_id)
+        .filter((id): id is string => typeof id === 'string');
+      for (const id of toolUseIds) threadsInFlight.add(id);
 
-      if (!hadStream) {
-        for (const block of contentBlocks) {
-          if (block.type === 'text' && block.text) {
-            const chunks = chunkMessage(block.text);
-            for (const chunk of chunks) {
-              await textChannel.send(chunk);
+      try {
+        // Text blocks are handled by StreamHandler via stream_event.
+        // Only send text here as a fallback if NO stream handler was active.
+        const hadStream = recentlyFinalized.has(channelId) ||
+          activeStreams.has(`${channelId}:text`);
+
+        if (!hadStream) {
+          for (const block of contentBlocks) {
+            if (block.type === 'text' && block.text) {
+              const chunks = chunkMessage(block.text);
+              for (const chunk of chunks) {
+                await textChannel.send({ content: chunk, allowedMentions: NO_MENTIONS });
+              }
             }
           }
         }
-      }
 
-      // Handle tool_use blocks -- create threads for each
-      const toolUseBlocks = contentBlocks.filter((b) => b.type === 'tool_use');
+        // Handle tool_use blocks -- create threads for each
+        if (toolUseBlocks.length > 0) {
+          if (toolUseBlocks.length > 1) {
+            await textChannel.send(
+              `\uD83D\uDD27 Executing ${toolUseBlocks.length} tool calls...`,
+            );
+          }
 
-      if (toolUseBlocks.length > 0) {
-        if (toolUseBlocks.length > 1) {
-          await textChannel.send(
-            `\uD83D\uDD27 Executing ${toolUseBlocks.length} tool calls...`,
-          );
+          for (const block of toolUseBlocks) {
+            // Track Edit/Write for diff viewer
+            trackFileChange(channelId, block.name, block.input);
+
+            const threadName = formatThreadName(block.name || 'unknown', block.input || {});
+            const thread = await textChannel.threads.create({
+              name: threadName,
+              autoArchiveDuration: 60,
+              reason: `A4D tool call: ${block.name || 'unknown'}`,
+            });
+
+            const toolName = block.name || 'unknown';
+            const inputText = formatToolInput(toolName, block.input || {});
+
+            // Determine a good filename for attachment if content is long
+            let attachName: string | undefined;
+            if (toolName === 'Write' || toolName === 'Edit') {
+              const filePath = (block.input as Record<string, any>)?.file_path || '';
+              const basename = filePath.split(/[/\\]/).pop() || 'content.txt';
+              attachName = basename;
+            } else if (toolName === 'Bash') {
+              attachName = 'command-output.txt';
+            }
+
+            await sendToThread(thread, inputText, attachName);
+
+            // Track tool_use_id → thread and flush any pending results
+            const toolUseId = block.id || (block as any).tool_use_id;
+            if (toolUseId) {
+              await registerToolThread(toolUseId, thread, toolName);
+              threadsInFlight.delete(toolUseId);
+            }
+
+            trackThread(channelId, thread.id);
+          }
         }
-
-        for (const block of toolUseBlocks) {
-          // Track Edit/Write for diff viewer
-          trackFileChange(channelId, block.name, block.input);
-
-          const threadName = formatThreadName(block.name || 'unknown', block.input || {});
-          const thread = await textChannel.threads.create({
-            name: threadName,
-            autoArchiveDuration: 60,
-            reason: `A4D tool call: ${block.name || 'unknown'}`,
-          });
-
-          const toolName = block.name || 'unknown';
-          const inputText = formatToolInput(toolName, block.input || {});
-
-          // Determine a good filename for attachment if content is long
-          let attachName: string | undefined;
-          if (toolName === 'Write' || toolName === 'Edit') {
-            const filePath = (block.input as Record<string, any>)?.file_path || '';
-            const basename = filePath.split(/[/\\]/).pop() || 'content.txt';
-            attachName = basename;
-          } else if (toolName === 'Bash') {
-            attachName = 'command-output.txt';
-          }
-
-          await sendToThread(thread, inputText, attachName);
-
-          // Track tool_use_id → thread and flush any pending results
-          const toolUseId = block.id || (block as any).tool_use_id;
-          if (toolUseId) {
-            await registerToolThread(toolUseId, thread, toolName);
-          }
-
-          trackThread(channelId, thread.id);
+      } finally {
+        // A thread that failed to be created will never take its queued results
+        for (const id of toolUseIds) {
+          if (threadsInFlight.delete(id)) pendingResults.delete(id);
         }
       }
     }
   });
 
   // --- User messages (tool results) ---
-  sessionManager.on('user', async (channelId: string, msg: SDKUserMessage) => {
+  sessionManager.on('user', async (_channelId: string, msg: SDKUserMessage) => {
     const content = msg.message?.content;
     if (!Array.isArray(content)) return;
 
@@ -369,8 +386,8 @@ export function setupEventHandlers(client: Client): void {
       if (toolUseThreads.has(toolUseId)) {
         // Thread already exists — send immediately (even after a switch away from full, so the thread is completed)
         await sendToolResult(toolUseId, block);
-      } else if (getDisplayMode(channelId) === 'full') {
-        // Thread not created yet (async race) — queue for later
+      } else if (threadsInFlight.has(toolUseId)) {
+        // Thread still being created (async race) — queue for later
         const pending = pendingResults.get(toolUseId) || [];
         pending.push({ block, resolve: () => {} });
         pendingResults.set(toolUseId, pending);
@@ -469,7 +486,7 @@ export function setupEventHandlers(client: Client): void {
         const finalText: string = typeof resultAny.result === 'string' ? resultAny.result.trim() : '';
         if (finalText) {
           for (const chunk of chunkMessage(finalText)) {
-            await textChannel.send(chunk).catch(() => {});
+            await textChannel.send({ content: chunk, allowedMentions: NO_MENTIONS }).catch(() => {});
           }
         }
       } else {
@@ -540,6 +557,11 @@ export function setupEventHandlers(client: Client): void {
       }
     }
   });
+
+  // A turn cut short by Stop/Archive, or a session replaced in the channel, gets no 'result':
+  // close its compact status line here so the next turn starts a fresh one
+  sessionManager.on('stopped', (channelId: string) => void finishCompact(channelId, false));
+  sessionManager.on('session_start', (channelId: string) => void finishCompact(channelId, false));
 
   sessionManager.on('error', async (channelId: string, _err: unknown) => {
     stopTyping(channelId);

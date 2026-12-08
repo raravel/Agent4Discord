@@ -42,6 +42,9 @@ export async function handleEffort(interaction: ChatInputCommandInteraction): Pr
     return;
   }
 
+  // Fetching pins and the CLI round trip can take longer than Discord's 3s reply window
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
   // The session's model lives on the pinned status embed
   const pinned = await channel.messages.fetchPins().catch(() => null);
   const statusMsg = pinned?.items.find(
@@ -59,21 +62,18 @@ export async function handleEffort(interaction: ChatInputCommandInteraction): Pr
   // No argument: report the current effort
   if (!choice) {
     const levels = supported.length > 0 ? supported.join(', ') : 'none (this model has no effort levels)';
-    await interaction.reply({
-      content: `Effort: **${effortLabel(session.effort)}**. Levels for ${modelLabel}: ${levels}.`,
-      flags: MessageFlags.Ephemeral,
-    });
+    await interaction.editReply(`Effort: **${effortLabel(session.effort)}**. Levels for ${modelLabel}: ${levels}.`);
     return;
   }
 
   if (choice !== 'default' && !isEffortLevel(choice)) {
-    await interaction.reply({ content: `Unknown effort level \`${choice}\`.`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`Unknown effort level \`${choice}\`.`);
     return;
   }
 
   const level = choice === 'default' ? undefined : choice;
   if (level && supported.length === 0) {
-    await interaction.reply({ content: `${modelLabel} does not support effort levels.`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`${modelLabel} does not support effort levels.`);
     return;
   }
 
@@ -82,7 +82,7 @@ export async function handleEffort(interaction: ChatInputCommandInteraction): Pr
     await session.query.applyFlagSettings({ effortLevel: level ?? null });
   } catch (err) {
     console.error('[effort] Failed to set effort:', err);
-    await interaction.reply({ content: `Failed to change effort: ${err}`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`Failed to change effort: ${err}`);
     return;
   }
   session.effort = level;
@@ -109,8 +109,5 @@ export async function handleEffort(interaction: ChatInputCommandInteraction): Pr
     ? ` ${modelLabel} does not list this level, so Claude Code will use the closest one it supports.`
     : '';
   const when = session.state === 'running' ? ' It applies from Claude\'s next request.' : '';
-  await interaction.reply({
-    content: `Effort changed to **${effortLabel(level)}**.${when}${clamped}`,
-    flags: MessageFlags.Ephemeral,
-  });
+  await interaction.editReply(`Effort changed to **${effortLabel(level)}**.${when}${clamped}`);
 }

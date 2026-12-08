@@ -2,6 +2,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { AccountInfo } from '@anthropic-ai/claude-agent-sdk';
 
 export const DEFAULT_PROFILE = 'default';
 
@@ -22,7 +23,8 @@ let profiles: Profile[] = [{ name: DEFAULT_PROFILE }];
 
 export function expandHome(p: string): string {
   if (p === '~') return os.homedir();
-  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  // `~\` too, so Windows-style config values resolve to the home dir rather than the cwd
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2));
   return path.resolve(p);
 }
 
@@ -99,6 +101,15 @@ export function ensureSharedState(): void {
     for (const entry of SHARED_ENTRIES) {
       const from = path.join(source, entry);
       const to = path.join(profile.configDir, entry);
+      // projects/ must be linked before the profile's CLI first runs, or it makes its own and the
+      // history can never be shared; so create it in the default dir if that account never ran yet
+      if (entry === 'projects') {
+        try {
+          fs.mkdirSync(from, { recursive: true });
+        } catch (err) {
+          console.error(`[profiles] Cannot create ${from}:`, err);
+        }
+      }
       if (!fs.existsSync(from)) continue;
       let present = false;
       try {
@@ -117,13 +128,48 @@ export function ensureSharedState(): void {
         continue;
       }
       try {
-        fs.symlinkSync(from, to);
-        console.log(`[profiles] Linked ${to} -> ${from}`);
+        const kind = linkShared(from, to);
+        console.log(`[profiles] Linked ${to} -> ${from}${kind === 'symlink' ? '' : ` (${kind})`}`);
       } catch (err) {
         console.error(`[profiles] Failed to link ${to}:`, err);
       }
     }
   }
+}
+
+/**
+ * Link `to` → `from`. Windows refuses symlinks without admin rights or Developer Mode (EPERM),
+ * so fall back there to a junction for directories and a hard link for files; neither needs rights.
+ */
+function linkShared(from: string, to: string): 'symlink' | 'junction' | 'hard link' {
+  const isDir = fs.statSync(from).isDirectory();
+  try {
+    fs.symlinkSync(from, to, isDir ? 'dir' : 'file');
+    return 'symlink';
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err;
+  }
+  if (isDir) {
+    fs.symlinkSync(from, to, 'junction');
+    return 'junction';
+  }
+  fs.linkSync(from, to);
+  return 'hard link';
+}
+
+/**
+ * Whether a CLI reports usable credentials: an OAuth login, an API key, or a third-party
+ * provider / gateway (which authenticates outside Claude Code).
+ */
+export function isLoggedIn(info: AccountInfo): boolean {
+  const set = (v: string | undefined): boolean => !!v && v !== 'none';
+  return set(info.email) || set(info.tokenSource) || set(info.apiKeySource) ||
+    (info.apiProvider !== undefined && info.apiProvider !== 'firstParty');
+}
+
+/** The CLAUDE_CONFIG_DIR a profile uses (the default dir for the default profile). */
+export function profileConfigDir(name: string): string {
+  return getProfiles().find((p) => p.name === name)?.configDir ?? defaultClaudeDir();
 }
 
 function isLinkTo(link: string, target: string): boolean {

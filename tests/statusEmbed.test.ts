@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildStatusEmbed,
   COLORS,
@@ -58,6 +58,16 @@ describe('resolveDisplayMode', () => {
   it('lets A4D_DISPLAY_MODE win over the config file', () => {
     process.env['A4D_DISPLAY_MODE'] = 'compact';
     expect(resolveDisplayMode('full')).toBe('compact');
+  });
+
+  it('ignores an invalid env value instead of overriding a valid file value, case-insensitively', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    process.env['A4D_DISPLAY_MODE'] = 'verbose';
+    expect(resolveDisplayMode('full')).toBe('full');
+    process.env['A4D_DISPLAY_MODE'] = 'FULL';
+    expect(resolveDisplayMode('focus')).toBe('full');
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
 

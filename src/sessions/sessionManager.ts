@@ -132,6 +132,8 @@ class SessionManager extends EventEmitter {
       configurable: true,
     });
 
+    // Per-turn UI state from a previous session in this channel must not carry over
+    this.emit('session_start', channelId);
     this.sessions.set(channelId, session);
     void this._processEvents(session);
     return session;
@@ -223,6 +225,8 @@ class SessionManager extends EventEmitter {
       configurable: true,
     });
 
+    // Per-turn UI state from a previous session in this channel must not carry over
+    this.emit('session_start', channelId);
     this.sessions.set(channelId, session);
     void this._processEvents(session);
     return session;
@@ -246,6 +250,11 @@ class SessionManager extends EventEmitter {
     }
   }
 
+  /** Make `session` its channel's session again, e.g. to undo a replacement that failed to start. */
+  restoreSession(session: ActiveSession): void {
+    this.sessions.set(session.channelId, session);
+  }
+
   getSession(channelId: string): ActiveSession | null {
     return this.sessions.get(channelId) ?? null;
   }
@@ -255,6 +264,8 @@ class SessionManager extends EventEmitter {
     if (!session) return;
     session.query.close();
     session.state = 'stopped';
+    // A closed query emits neither 'result' nor (always) 'error', so say it explicitly
+    this.emit('stopped', channelId);
   }
 
   removeSession(channelId: string): void {

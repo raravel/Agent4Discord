@@ -1,6 +1,12 @@
 const MAX_LENGTH = 2000;
 
 /**
+ * `allowedMentions` for messages that relay Claude or tool output: text such as "@everyone" or
+ * `<@id>` inside a reply, a log or a file must never ping anyone.
+ */
+export const NO_MENTIONS = { parse: [] };
+
+/**
  * Split a long text into chunks that respect Discord's 2000 char limit.
  * Tries to break at code block boundaries, then newlines, then hard-cut.
  */

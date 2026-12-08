@@ -190,5 +190,6 @@ async function createGuildStructure(
     initializedAt: new Date().toISOString(),
     initializedBy: userId,
     activeSessions: existing?.activeSessions ?? {},
+    ...(existing?.displayModes && { displayModes: existing.displayModes }),
   };
 }

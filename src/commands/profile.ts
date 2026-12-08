@@ -4,12 +4,12 @@ import {
   type ChatInputCommandInteraction,
   type TextChannel,
 } from 'discord.js';
-import { sessionManager } from '../sessions/sessionManager.js';
+import { sessionManager, type ActiveSession } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
 import { loadGuildConfig } from '../guild.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
 import { createPermissionCallback } from '../interactions/permissionHandler.js';
-import { getProfiles, hasMultipleProfiles, isKnownProfile } from '../profiles.js';
+import { getProfiles, hasMultipleProfiles, isKnownProfile, isLoggedIn, profileConfigDir } from '../profiles.js';
 import { MAX_DISCORD_CHOICES } from '../sessions/modelCatalog.js';
 
 /**
@@ -76,6 +76,9 @@ export async function handleProfile(interaction: ChatInputCommandInteraction): P
     return;
   }
 
+  // Spawning the new CLI and checking its login can take longer than Discord's 3s reply window
+  await interaction.deferReply();
+
   // Read the current model from the status embed so the new process keeps it
   const pinned = await channel.messages.fetchPins().catch(() => null);
   const statusMsg = pinned?.items.find(
@@ -87,9 +90,10 @@ export async function handleProfile(interaction: ChatInputCommandInteraction): P
   const model = embed?.fields.find((f) => f.name === 'Model')?.value || 'opus';
   const previous = session.profile;
 
+  let next: ActiveSession;
   try {
-    // resumeSession replaces the map entry; closing the old query afterwards is then a silent no-op
-    const next = sessionManager.resumeSession(
+    // resumeSession replaces the map entry; the old session keeps running until the new one is ready
+    next = sessionManager.resumeSession(
       guild.id,
       session.userId,
       channel.id,
@@ -102,36 +106,72 @@ export async function handleProfile(interaction: ChatInputCommandInteraction): P
       name,
       session.effort,
     );
-    next.totalCostUsd = session.totalCostUsd;
-    next.state = 'idle';
-    session.query.close();
-    session.state = 'stopped';
-
-    saveSessionToGuild(guild.id, channel.id, next.sessionId, next.cwd, next.userId, name);
-
-    if (statusMsg && embed) {
-      await statusMsg.edit({
-        embeds: [buildStatusEmbed({
-          status: 'Session Active',
-          color: COLORS.IDLE,
-          cwd: embed.fields.find((f) => f.name === 'Directory')?.value ?? next.cwd,
-          model,
-          sessionId: next.sessionId,
-          costUsd: next.totalCostUsd,
-          startedAt: embed.fields.find((f) => f.name === 'Started')?.value ?? session.createdAt,
-          permissionMode: next.permissionMode,
-          profile: name,
-          effort: next.effort,
-        })],
-      }).catch(() => {});
-    }
   } catch (err) {
+    sessionManager.restoreSession(session);
     console.error('[profile] Failed to switch profile:', err);
-    await interaction.reply({ content: `Failed to switch profile: ${err}`, flags: MessageFlags.Ephemeral });
+    await interaction.editReply(`Failed to switch profile: ${err}`);
     return;
   }
 
-  await interaction.reply(`Switched Claude account **${previous}** → **${name}**. The conversation continues from here.`);
+  const problem = await checkReady(next, name);
+  if (problem) {
+    // Put the old session back first, so closing the new one is a silent no-op for the channel
+    sessionManager.restoreSession(session);
+    next.query.close();
+    next.state = 'stopped';
+    await interaction.editReply(`Could not switch to **${name}**: ${problem}. The session stays on **${previous}**.`);
+    return;
+  }
+
+  next.totalCostUsd = session.totalCostUsd;
+  next.state = 'idle';
+  session.query.close();
+  session.state = 'stopped';
+
+  saveSessionToGuild(guild.id, channel.id, next.sessionId, next.cwd, next.userId, name);
+
+  if (statusMsg && embed) {
+    await statusMsg.edit({
+      embeds: [buildStatusEmbed({
+        status: 'Session Active',
+        color: COLORS.IDLE,
+        cwd: embed.fields.find((f) => f.name === 'Directory')?.value ?? next.cwd,
+        model,
+        sessionId: next.sessionId,
+        costUsd: next.totalCostUsd,
+        startedAt: embed.fields.find((f) => f.name === 'Started')?.value ?? session.createdAt,
+        permissionMode: next.permissionMode,
+        profile: name,
+        effort: next.effort,
+      })],
+    }).catch(() => {});
+  }
+
+  await interaction.editReply(`Switched Claude account **${previous}** → **${name}**. The conversation continues from here.`);
+}
+
+const READY_TIMEOUT_MS = 30_000;
+
+/**
+ * Wait for a freshly started session's CLI to answer and check that its account is logged in.
+ * Returns what is wrong, or null when the session is usable.
+ */
+async function checkReady(session: ActiveSession, profile: string): Promise<string | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const info = await Promise.race([
+      session.query.accountInfo(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('no answer within 30s')), READY_TIMEOUT_MS);
+      }),
+    ]);
+    if (isLoggedIn(info)) return null;
+    return `account **${profile}** is not logged in. Run \`CLAUDE_CONFIG_DIR=${profileConfigDir(profile)} claude\`, then \`/login\``;
+  } catch (err) {
+    return `Claude Code did not start (${err instanceof Error ? err.message : String(err)})`;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Suggest configured profile names for `/a4d profile`. */

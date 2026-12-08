@@ -97,10 +97,10 @@ export class StreamHandler {
       }
       // Send as plain text, chunked if needed
       if (this.buffer.length > 0) {
-        const { chunkMessage } = await import('../formatters/chunker.js');
+        const { chunkMessage, NO_MENTIONS } = await import('../formatters/chunker.js');
         const chunks = chunkMessage(this.buffer);
         for (const chunk of chunks) {
-          await this.channel.send(chunk);
+          await this.channel.send({ content: chunk, allowedMentions: NO_MENTIONS });
         }
       }
     } else {

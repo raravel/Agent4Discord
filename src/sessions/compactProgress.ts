@@ -1,13 +1,12 @@
 // Compact display mode: one status line per turn instead of tool threads and live streams.
 import { escapeMarkdown, type Message, type TextChannel } from 'discord.js';
 import { formatThreadName } from '../formatters/toolFormatter.js';
+import { NO_MENTIONS } from '../formatters/chunker.js';
 
 /** Discord allows ~5 edits per 5s per channel; stay well under it. */
 const EDIT_INTERVAL_MS = 2500;
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SUMMARY_TOOLS = 4;
-// Tool input can contain "@everyone" or user ids; never ping from a status line
-const NO_MENTIONS = { parse: [] };
 
 export interface CompactSnapshot {
   toolCalls: number;

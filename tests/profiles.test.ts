@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_PROFILE,
   ensureSharedState,
+  expandHome,
+  isLoggedIn,
   parseProfiles,
   profileEnv,
   resolveProfileName,
@@ -70,5 +72,41 @@ describe('ensureSharedState', () => {
     expect(fs.readFileSync(path.join(work, 'settings.json'), 'utf-8')).toBe('{"own":true}');
     expect(fs.existsSync(path.join(work, '.claude.json'))).toBe(false);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe('ensureSharedState on a fresh install', () => {
+  it('creates projects in the default dir so it is linked before the profile first runs', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'a4d-prof-'));
+    const base = path.join(root, 'base');
+    const work = path.join(root, 'work');
+    fs.mkdirSync(base);
+    process.env['CLAUDE_CONFIG_DIR'] = base;
+    setProfiles(parseProfiles({ work }));
+
+    ensureSharedState();
+
+    expect(fs.existsSync(path.join(base, 'projects'))).toBe(true);
+    expect(fs.realpathSync(path.join(work, 'projects'))).toBe(fs.realpathSync(path.join(base, 'projects')));
+    expect(fs.existsSync(path.join(work, 'skills'))).toBe(false);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe('expandHome', () => {
+  it('accepts ~/ and ~\\ prefixes', () => {
+    expect(expandHome('~/.claude-work')).toBe(path.join(os.homedir(), '.claude-work'));
+    expect(expandHome('~\\.claude-work')).toBe(path.join(os.homedir(), '.claude-work'));
+    expect(expandHome('~')).toBe(os.homedir());
+  });
+});
+
+describe('isLoggedIn', () => {
+  it('accepts OAuth, API keys and third-party providers, and rejects an empty account', () => {
+    expect(isLoggedIn({ email: 'a@b.c', tokenSource: 'claude.ai' })).toBe(true);
+    expect(isLoggedIn({ apiKeySource: 'ANTHROPIC_API_KEY' })).toBe(true);
+    expect(isLoggedIn({ apiProvider: 'bedrock' })).toBe(true);
+    expect(isLoggedIn({})).toBe(false);
+    expect(isLoggedIn({ tokenSource: 'none', apiKeySource: 'none', apiProvider: 'firstParty' })).toBe(false);
   });
 });

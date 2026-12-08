@@ -55,10 +55,8 @@ export async function handleFork(
   }
 
   // Enforce concurrent session limit
-  const userSessions = sessionManager.getAllSessions().filter(
-    (s) => s.userId === interaction.user.id && s.guildId === guild.id,
-  );
-  if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+  const liveCount = sessionManager.countLiveSessions(interaction.user.id, guild.id);
+  if (liveCount >= MAX_SESSIONS_PER_USER) {
     await interaction.reply({
       content: `You already have ${MAX_SESSIONS_PER_USER} active sessions. Close one before forking.`,
       flags: MessageFlags.Ephemeral,
@@ -87,9 +85,11 @@ export async function handleFork(
       createPermissionCallback(forkChannel as TextChannel, interaction.user.id),
       interaction.client,
       session.permissionMode,
+      session.profile,
+      session.effort,
     );
 
-    saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id);
+    saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id, session.profile);
 
     const statusEmbed = buildStatusEmbed({
       status: 'Session Active (Fork)',
@@ -100,6 +100,8 @@ export async function handleFork(
       costUsd: 0,
       startedAt: new Date().toISOString(),
       permissionMode: session.permissionMode,
+      profile: session.profile,
+      effort: session.effort,
     });
 
     const statusMsg = await forkChannel.send({ embeds: [statusEmbed] });

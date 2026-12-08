@@ -30,9 +30,10 @@ Agent4Discord (A4D) is a self-hosted Discord bot that lets you interact with [Cl
 ## Features
 
 - **Directory Browser** — Navigate your filesystem with select menus, buttons, and create directories
-- **Model & Permission Mode** — Choose opus/sonnet/haiku and permission level (default, auto-accept edits, full auto) when starting a session
+- **Session Options** — Choose the model, effort level, permission mode (default, auto-accept edits, full auto, plan) and display mode when starting a session
 - **Real-time Streaming** — Live-updating embeds for text output, thinking, and tool progress
 - **Tool Call Threads** — Each tool execution gets its own thread with formatted input/output
+- **Display Modes** — `focus` (default) posts only Claude's final reply, `compact` adds one live status line, `full` shows everything (per channel)
 - **Permission Control** — Allow/Always Allow/Deny buttons for dangerous operations (auto-allow for safe tools)
 - **File Attachments** — Send files to Claude via Discord attachments, Claude can send files back
 - **Completion Notification** — @mentions you when Claude finishes responding
@@ -80,7 +81,7 @@ npx agent4discord@latest
 
 1. Run `/a4d init` in your server
 2. Go to `#a4d-session` and browse to a directory
-3. Click **Session Start**, pick a model, and start chatting
+3. Click **Session Start**, pick a model, effort, permission mode and display mode, then start chatting
 
 ## Commands
 
@@ -90,6 +91,9 @@ npx agent4discord@latest
 | `/a4d resume` | Resume a stopped session in the current channel |
 | `/a4d model <opus\|sonnet\|haiku>` | Change model mid-session |
 | `/a4d close` | Stop the session and delete the channel |
+| `/a4d profile <name>` | Move the session to another Claude account, keeping the conversation |
+| `/a4d effort [low\|medium\|high\|xhigh\|max\|default]` | Show or change the session's reasoning effort, keeping the conversation (see [Effort](#effort)) |
+| `/a4d display [focus\|compact\|full\|default]` | Show or change this channel's display mode (see [Display modes](#display-modes)) |
 
 ## Channel Structure
 
@@ -114,9 +118,67 @@ Config is stored at `~/.agent4discord/config.json`:
   "discordClientId": "your-client-id",
   "claudeModel": "opus",
   "permissionMode": "default",
-  "logLevel": "info"
+  "logLevel": "info",
+  "displayMode": "focus"
 }
 ```
+
+### Display modes
+
+Each session channel has a display mode that controls how much of a turn it shows:
+
+| Mode | What the channel shows |
+|---|---|
+| `focus` (default) | Only Claude's final reply for each turn, then the usual `Done.` mention |
+| `compact` | The final reply, plus one small status line that updates while Claude works (tool calls, current step, elapsed time). When the turn ends, the line becomes a one-line summary such as `✅ 9 tool calls · 1m 12s · Bash ×3, Edit ×2 · 2 files changed`. A diff thread is still created when files change |
+| `full` | Everything: live-streamed text, thinking, a thread per tool call, tool progress and a diff thread |
+
+Permission prompts appear in every mode, because the turn cannot continue without your answer.
+
+- **When starting a session:** the **Session Start** picker has a **Display** button next to **Start Session**.
+  Press it to cycle focus → compact → full.
+- **Per channel, later:** run `/a4d display mode:<focus|compact|full>` in a session channel. `mode:default`
+  removes the channel's setting so it follows the bot-wide default again. Run `/a4d display` without an option to
+  see the current mode. The setting is saved in the guild config, so it survives restarts, `/a4d resume` and `/a4d profile`.
+- **Bot-wide default:** `"displayMode"` in `config.json` (`focus` when missing), or start the bot with
+  `A4D_DISPLAY_MODE=compact` (the environment variable wins). Restart the bot after changing either one.
+
+Switching during a running turn takes effect immediately. Nothing new is opened, and anything already open
+(a tool thread, a streaming message) finishes normally.
+
+### Effort
+
+The **Session Start** picker offers the effort levels the selected model supports (low, medium, high, extra high,
+max). The picker hides the effort menu for models without effort support. **Default effort** leaves the choice to
+the model.
+
+To change it later, run `/a4d effort level:<level>` in the session channel. The conversation continues, and the
+new level applies from Claude's next request. `level:default` hands the choice back to the model, and `/a4d effort`
+without an option shows the current level and the levels the model supports. If the model does not list the level
+you pick, Claude Code uses the closest one it supports.
+
+A non-default effort is shown on the pinned status embed and kept by `/a4d resume`, `/a4d profile` and `/a4d fork`.
+
+### Multiple Claude accounts (profiles)
+
+Each profile runs Claude Code with its own `CLAUDE_CONFIG_DIR`, so it uses its own login:
+
+```json
+{
+  "profiles": {
+    "work": "~/.claude-work"
+  }
+}
+```
+
+1. Log the account in once: `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then `/login`.
+2. Restart the bot. The **Start Session** picker gains an account menu (`default` = `~/.claude`).
+3. Use `/a4d profile <name>` inside a session channel to continue the same conversation on another account.
+4. `#a4d-usage` shows one usage card per account (5h / weekly limits), each polled and backed off on its own.
+
+On startup the bot links `projects`, `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`
+and `plugins` from `~/.claude` into each profile dir (only where missing), so every account shares
+session history and settings. Credentials and `.claude.json` (including user-level MCP servers) stay per account.
 
 ## Development
 

@@ -9,6 +9,8 @@ import { ToolProgressHandler } from './toolProgress.js';
 import { formatThreadName, formatToolInput, formatToolResult, sendToThread } from '../formatters/toolFormatter.js';
 import { trackChange, consumeChanges, storeDiffs } from './changeTracker.js';
 import { buildDiffMessage } from '../interactions/diffViewer.js';
+import { getDisplayMode } from './displayMode.js';
+import { CompactProgress } from './compactProgress.js';
 
 // Track typing indicator intervals per channel
 const typingIntervals = new Map<string, ReturnType<typeof setInterval>>();
@@ -150,7 +152,53 @@ function formatTokens(count: number): string {
   return `${count}`;
 }
 
+// Compact-mode status line per channel for the current turn
+const compactTurns = new Map<string, CompactProgress>();
+
+function compactFor(channelId: string, channel: TextChannel): CompactProgress {
+  let progress = compactTurns.get(channelId);
+  if (!progress) {
+    progress = new CompactProgress(channel);
+    compactTurns.set(channelId, progress);
+  }
+  return progress;
+}
+
+async function finishCompact(channelId: string, ok: boolean): Promise<void> {
+  const progress = compactTurns.get(channelId);
+  if (!progress) return;
+  compactTurns.delete(channelId);
+  await progress.finish(ok);
+}
+
+/** Remember Edit/Write calls so the diff thread can show them after the turn. */
+function trackFileChange(channelId: string, toolName: string | undefined, input: Record<string, any> | undefined): void {
+  if (toolName === 'Edit' && input?.file_path && input.old_string !== undefined) {
+    trackChange(channelId, {
+      type: 'edit',
+      filePath: input.file_path,
+      oldString: String(input.old_string),
+      newString: String(input.new_string ?? ''),
+    });
+  } else if (toolName === 'Write' && input?.file_path && input.content !== undefined) {
+    trackChange(channelId, {
+      type: 'write',
+      filePath: input.file_path,
+      content: String(input.content),
+    });
+  }
+}
+
 let handlersRegistered = false;
+
+/*
+ * Display modes (per channel, see displayMode.ts):
+ *   full    — live-streamed text and thinking, a thread per tool call, tool progress, diff thread.
+ *   compact — one status line per turn (compactProgress.ts), the final reply, and the diff thread.
+ *   focus   — only the final reply.
+ * The mode is read on every event, so a switch mid-turn takes effect at once: nothing new opens,
+ * and whatever was already open finishes normally.
+ */
 
 export function setupEventHandlers(client: Client): void {
   if (handlersRegistered) return;
@@ -166,6 +214,13 @@ export function setupEventHandlers(client: Client): void {
 
     if (event.type === 'content_block_start') {
       const blockType = event.content_block?.type;
+      const mode = getDisplayMode(channelId);
+      if (mode !== 'full') {
+        const progress = mode === 'compact' ? compactTurns.get(channelId) : undefined;
+        if (blockType === 'thinking') progress?.status('💭 Thinking…');
+        else if (blockType === 'text') progress?.status('✍️ Writing…');
+        return;
+      }
       if (blockType === 'text' || blockType === 'thinking') {
         const handler = new StreamHandler(textChannel, blockType);
         activeStreams.set(`${channelId}:${blockType}`, handler);
@@ -191,6 +246,11 @@ export function setupEventHandlers(client: Client): void {
 
   // --- Tool progress events ---
   sessionManager.on('tool_progress', async (channelId: string, msg: any) => {
+    const mode = getDisplayMode(channelId);
+    if (mode !== 'full' && !activeToolProgress.has(channelId)) {
+      if (mode === 'compact') compactTurns.get(channelId)?.touch();
+      return;
+    }
     const channel = client.channels.cache.get(channelId);
     if (!channel?.isTextBased()) return;
     const textChannel = channel as TextChannel;
@@ -206,9 +266,21 @@ export function setupEventHandlers(client: Client): void {
 
   // --- Assistant messages ---
   sessionManager.on('assistant', async (channelId: string, msg: SDKAssistantMessage) => {
+    const mode = getDisplayMode(channelId);
+    if (mode === 'focus') return;
     const channel = client.channels.cache.get(channelId);
     if (!channel?.isTextBased()) return;
     const textChannel = channel as TextChannel;
+
+    // Compact: count tool calls on the status line and keep file changes for the diff thread
+    if (mode === 'compact') {
+      for (const block of (msg.message?.content ?? []) as Array<{ type: string; name?: string; input?: any }>) {
+        if (block.type !== 'tool_use') continue;
+        trackFileChange(channelId, block.name, block.input);
+        compactFor(channelId, textChannel).tool(block.name || 'unknown', block.input || {});
+      }
+      return;
+    }
 
     if (msg.message?.content) {
       const contentBlocks = msg.message.content as Array<{
@@ -247,21 +319,7 @@ export function setupEventHandlers(client: Client): void {
 
         for (const block of toolUseBlocks) {
           // Track Edit/Write for diff viewer
-          const input = block.input as Record<string, any> | undefined;
-          if (block.name === 'Edit' && input?.file_path && input.old_string !== undefined) {
-            trackChange(channelId, {
-              type: 'edit',
-              filePath: input.file_path,
-              oldString: String(input.old_string),
-              newString: String(input.new_string ?? ''),
-            });
-          } else if (block.name === 'Write' && input?.file_path && input.content !== undefined) {
-            trackChange(channelId, {
-              type: 'write',
-              filePath: input.file_path,
-              content: String(input.content),
-            });
-          }
+          trackFileChange(channelId, block.name, block.input);
 
           const threadName = formatThreadName(block.name || 'unknown', block.input || {});
           const thread = await textChannel.threads.create({
@@ -298,7 +356,7 @@ export function setupEventHandlers(client: Client): void {
   });
 
   // --- User messages (tool results) ---
-  sessionManager.on('user', async (_channelId: string, msg: SDKUserMessage) => {
+  sessionManager.on('user', async (channelId: string, msg: SDKUserMessage) => {
     const content = msg.message?.content;
     if (!Array.isArray(content)) return;
 
@@ -309,9 +367,9 @@ export function setupEventHandlers(client: Client): void {
       if (!toolUseId) continue;
 
       if (toolUseThreads.has(toolUseId)) {
-        // Thread already exists — send immediately
+        // Thread already exists — send immediately (even after a switch away from full, so the thread is completed)
         await sendToolResult(toolUseId, block);
-      } else {
+      } else if (getDisplayMode(channelId) === 'full') {
         // Thread not created yet (async race) — queue for later
         const pending = pendingResults.get(toolUseId) || [];
         pending.push({ block, resolve: () => {} });
@@ -339,6 +397,8 @@ export function setupEventHandlers(client: Client): void {
   // --- Result events ---
   sessionManager.on('result', async (channelId: string, msg: SDKResultMessage) => {
     stopTyping(channelId);
+    // Compact: turn the status line into its summary first, so it sits above the final reply
+    await finishCompact(channelId, msg.subtype === 'success');
 
     // Clean up any lingering stream handlers
     await finalizeStreamsForChannel(channelId);
@@ -377,6 +437,9 @@ export function setupEventHandlers(client: Client): void {
           sessionId: session.sessionId || 'pending',
           costUsd: session.totalCostUsd,
           startedAt: session.createdAt,
+          permissionMode: session.permissionMode,
+          profile: session.profile,
+          effort: session.effort,
         });
         await statusMsg.edit({ embeds: [updatedEmbed] });
       }
@@ -396,6 +459,22 @@ export function setupEventHandlers(client: Client): void {
       }
     } catch {
       // Reaction cleanup is best-effort
+    }
+
+    // Focus / compact: post only the final reply of the turn (the SDK's result text)
+    const mode = getDisplayMode(channelId);
+    if (mode !== 'full') {
+      const resultAny = msg as any;
+      if (msg.subtype === 'success') {
+        const finalText: string = typeof resultAny.result === 'string' ? resultAny.result.trim() : '';
+        if (finalText) {
+          for (const chunk of chunkMessage(finalText)) {
+            await textChannel.send(chunk).catch(() => {});
+          }
+        }
+      } else {
+        await textChannel.send(`Turn ended without a reply (${msg.subtype}).`).catch(() => {});
+      }
     }
 
     // Mention user with statusline info
@@ -436,9 +515,9 @@ export function setupEventHandlers(client: Client): void {
       await textChannel.send(`<@${session.userId}> Done. │ ${statusLine}`).catch(() => {});
     }
 
-    // Auto-create diff thread if there were file changes
+    // Auto-create diff thread if there were file changes (always consume, so they don't leak into the next turn)
     const diffs = consumeChanges(channelId);
-    if (diffs.length > 0) {
+    if (diffs.length > 0 && mode !== 'focus') {
       try {
         const totalChanges = diffs.reduce((sum, d) => sum + d.changes.length, 0);
         const threadName =
@@ -464,6 +543,7 @@ export function setupEventHandlers(client: Client): void {
 
   sessionManager.on('error', async (channelId: string, _err: unknown) => {
     stopTyping(channelId);
+    await finishCompact(channelId, false);
 
     // Clean up any active handlers on error
     await finalizeStreamsForChannel(channelId);

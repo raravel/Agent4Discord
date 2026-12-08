@@ -76,6 +76,9 @@ export async function handleModel(interaction: ChatInputCommandInteraction): Pro
         sessionId: session.sessionId || 'pending',
         costUsd: session.totalCostUsd,
         startedAt: session.createdAt,
+        permissionMode: session.permissionMode,
+        profile: session.profile,
+        effort: session.effort,
       });
       await statusMsg.edit({ embeds: [updatedEmbed] });
     }

@@ -12,6 +12,13 @@ import { COLORS } from '../formatters/embedBuilder.js';
 import { loadGuildConfig } from '../guild.js';
 import { withProbeQuery } from '../utils/probeQuery.js';
 import { sessionManager } from './sessionManager.js';
+import {
+  DEFAULT_PROFILE,
+  getProfiles,
+  hasMultipleProfiles,
+  profileEnv,
+  resolveProfileName,
+} from '../profiles.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -30,17 +37,38 @@ const BACKOFF_MULTIPLIER = 2;
 const EVENT_REFRESH_COOLDOWN = 60_000; // min gap between event-triggered refreshes
 
 // ---------------------------------------------------------------------------
-// State
+// State (one entry per Claude account profile)
 // ---------------------------------------------------------------------------
 
-let cachedUsage: UsageResponse | null = null;
-let lastFetchedAt = 0;
-let lastAttemptAt = 0;
-let currentPollInterval = MIN_POLL_INTERVAL;
-let pollTimer: ReturnType<typeof setTimeout> | null = null;
+interface ProfileUsage {
+  cachedUsage: UsageResponse | null;
+  lastFetchedAt: number;
+  lastAttemptAt: number;
+  pollInterval: number;
+  pollTimer: ReturnType<typeof setTimeout> | null;
+  isOAuthAvailable: boolean;
+  inFlight: Promise<UsageResponse | null> | null;
+}
+
+const states = new Map<string, ProfileUsage>();
 let trackerClient: Client | null = null;
-let isOAuthAvailable = true;
-let inFlight: Promise<UsageResponse | null> | null = null;
+
+function stateFor(profile: string): ProfileUsage {
+  let state = states.get(profile);
+  if (!state) {
+    state = {
+      cachedUsage: null,
+      lastFetchedAt: 0,
+      lastAttemptAt: 0,
+      pollInterval: MIN_POLL_INTERVAL,
+      pollTimer: null,
+      isOAuthAvailable: true,
+      inFlight: null,
+    };
+    states.set(profile, state);
+  }
+  return state;
+}
 
 // ---------------------------------------------------------------------------
 // Usage API
@@ -52,58 +80,67 @@ function requestUsage(q: Query): Promise<SDKControlGetUsageResponse> {
   return q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
 }
 
-async function queryUsage(): Promise<SDKControlGetUsageResponse> {
-  // Reuse a live session's CLI process when there is one, to avoid spawning another
-  const live = sessionManager.getAllSessions().find((s) => s.state === 'idle' || s.state === 'running');
+async function queryUsage(profile: string): Promise<SDKControlGetUsageResponse> {
+  // Reuse a live session's CLI process on the same account when there is one, to avoid spawning another
+  const live = sessionManager.getAllSessions().find(
+    (s) => (s.state === 'idle' || s.state === 'running') && resolveProfileName(s.profile) === profile,
+  );
   if (live) {
     try {
       return await requestUsage(live.query);
     } catch (err) {
-      console.error('[usage] Live session usage request failed, using probe:', err);
+      console.error(`[usage:${profile}] Live session usage request failed, using probe:`, err);
     }
   }
-  return withProbeQuery(requestUsage);
+  const env = profileEnv(profile);
+  return env ? withProbeQuery(requestUsage, { env }) : withProbeQuery(requestUsage);
 }
 
-function backOff(reason: string): void {
-  currentPollInterval = Math.min(currentPollInterval * BACKOFF_MULTIPLIER, MAX_POLL_INTERVAL);
-  console.log(`[usage] ${reason}, backing off to ${currentPollInterval / 1000}s`);
+function backOff(profile: string, state: ProfileUsage, reason: string): void {
+  state.pollInterval = Math.min(state.pollInterval * BACKOFF_MULTIPLIER, MAX_POLL_INTERVAL);
+  console.log(`[usage:${profile}] ${reason}, backing off to ${state.pollInterval / 1000}s`);
 }
 
-async function doFetchUsage(): Promise<UsageResponse | null> {
-  lastAttemptAt = Date.now();
+async function doFetchUsage(profile: string, state: ProfileUsage): Promise<UsageResponse | null> {
+  state.lastAttemptAt = Date.now();
   try {
-    const res = await queryUsage();
+    const res = await queryUsage(profile);
 
     if (!res.rate_limits_available) {
-      // API key / Bedrock / Vertex — plan limits do not apply
-      isOAuthAvailable = false;
-      currentPollInterval = MAX_POLL_INTERVAL;
+      // API key / Bedrock / Vertex / not logged in — plan limits do not apply
+      state.isOAuthAvailable = false;
+      state.pollInterval = MAX_POLL_INTERVAL;
       return null;
     }
-    isOAuthAvailable = true;
+    state.isOAuthAvailable = true;
 
     if (!res.rate_limits) {
       // Usually the upstream endpoint answering 429
-      backOff('No rate limit data returned');
-      return cachedUsage;
+      backOff(profile, state, 'No rate limit data returned');
+      return state.cachedUsage;
     }
 
-    currentPollInterval = MIN_POLL_INTERVAL;
-    cachedUsage = res.rate_limits;
-    lastFetchedAt = Date.now();
-    return cachedUsage;
+    state.pollInterval = MIN_POLL_INTERVAL;
+    state.cachedUsage = res.rate_limits;
+    state.lastFetchedAt = Date.now();
+    return state.cachedUsage;
   } catch (err) {
-    console.error('[usage] Fetch error:', err);
-    backOff('Fetch failed');
-    return cachedUsage;
+    console.error(`[usage:${profile}] Fetch error:`, err);
+    backOff(profile, state, 'Fetch failed');
+    return state.cachedUsage;
   }
 }
 
-/** Fetch usage, sharing one in-flight request between concurrent callers. */
-export function fetchUsage(): Promise<UsageResponse | null> {
-  inFlight ??= doFetchUsage().finally(() => { inFlight = null; });
-  return inFlight;
+/** Fetch one profile's usage, sharing one in-flight request between concurrent callers. */
+export function fetchUsage(profile: string = DEFAULT_PROFILE): Promise<UsageResponse | null> {
+  const state = stateFor(profile);
+  state.inFlight ??= doFetchUsage(profile, state).finally(() => { state.inFlight = null; });
+  return state.inFlight;
+}
+
+/** Fetch every configured profile's usage in parallel. */
+export async function fetchAllUsage(): Promise<void> {
+  await Promise.all(getProfiles().map((p) => fetchUsage(p.name)));
 }
 
 // ---------------------------------------------------------------------------
@@ -142,23 +179,45 @@ function formatLimit(label: string, limit: RateLimit | null | undefined): string
   return `${bar} **${pct}%**${reset ? `\n${reset}` : ''}`;
 }
 
-export function buildUsageEmbed(): EmbedBuilder {
-  if (!isOAuthAvailable) {
+function loginHint(profile: string): string {
+  const dir = getProfiles().find((p) => p.name === profile)?.configDir;
+  return dir ? `CLAUDE_CONFIG_DIR=${dir} claude` : 'claude';
+}
+
+/** Discord allows at most 10 embeds per message. */
+const MAX_EMBEDS = 10;
+
+/** One usage embed per configured profile, for the #a4d-usage message. */
+export function buildUsageEmbeds(): EmbedBuilder[] {
+  return getProfiles().slice(0, MAX_EMBEDS).map((p) => buildUsageEmbed(p.name));
+}
+
+export function buildUsageEmbed(profile: string = DEFAULT_PROFILE): EmbedBuilder {
+  const state = stateFor(profile);
+  const cachedUsage = state.cachedUsage;
+  const title = hasMultipleProfiles()
+    ? `\ud83d\udcca Claude Usage \u2014 ${profile}`.slice(0, 256)
+    : '\ud83d\udcca Claude Usage';
+
+  if (!state.isOAuthAvailable) {
     return new EmbedBuilder()
-      .setTitle('\ud83d\udcca Claude Usage')
+      .setTitle(title)
       .setColor(COLORS.ARCHIVED)
-      .setDescription('Usage tracking is only available for Claude.ai subscribers (Pro/Max).\nPlease authenticate with `claude login`.');
+      .setDescription(
+        'Usage tracking is only available for Claude.ai subscribers (Pro/Max).\n' +
+        `Please authenticate: run \`${loginHint(profile)}\` and use \`/login\`.`,
+      );
   }
 
   if (!cachedUsage) {
     return new EmbedBuilder()
-      .setTitle('\ud83d\udcca Claude Usage')
+      .setTitle(title)
       .setColor(COLORS.ARCHIVED)
       .setDescription('Waiting for usage data...');
   }
 
   const embed = new EmbedBuilder()
-    .setTitle('\ud83d\udcca Claude Usage')
+    .setTitle(title)
     .setColor(utilizationColor(cachedUsage));
 
   // 5-hour limit
@@ -212,9 +271,9 @@ export function buildUsageEmbed(): EmbedBuilder {
   }
 
   // Footer with last updated
-  if (lastFetchedAt > 0) {
-    embed.setFooter({ text: `Polling every ${currentPollInterval / 1000}s` });
-    embed.setTimestamp(lastFetchedAt);
+  if (state.lastFetchedAt > 0) {
+    embed.setFooter({ text: `Polling every ${state.pollInterval / 1000}s` });
+    embed.setTimestamp(state.lastFetchedAt);
   }
 
   return embed;
@@ -237,8 +296,8 @@ export function buildUsageRow(): ActionRowBuilder<ButtonBuilder> {
 export async function handleUsageRefresh(interaction: ButtonInteraction): Promise<void> {
   await interaction.deferReply({ ephemeral: true });
 
-  const result = await fetchUsage();
-  if (!result) {
+  await fetchAllUsage();
+  if (getProfiles().every((p) => !stateFor(p.name).cachedUsage)) {
     const reply = await interaction.editReply({ content: 'Failed to fetch usage data.' });
     setTimeout(() => reply.delete().catch(() => {}), 10_000);
     return;
@@ -247,7 +306,7 @@ export async function handleUsageRefresh(interaction: ButtonInteraction): Promis
   // Update the embed on the original message
   try {
     await interaction.message.edit({
-      embeds: [buildUsageEmbed()],
+      embeds: buildUsageEmbeds(),
       components: [buildUsageRow()],
     });
   } catch { /* best-effort */ }
@@ -274,7 +333,7 @@ async function updateAllGuilds(): Promise<void> {
       const textChannel = channel as TextChannel;
       const msg = await textChannel.messages.fetch(config.usageMessageId).catch(() => null);
       if (msg) {
-        await msg.edit({ embeds: [buildUsageEmbed()], components: [buildUsageRow()] });
+        await msg.edit({ embeds: buildUsageEmbeds(), components: [buildUsageRow()] });
       }
     } catch (err) {
       console.error(`[usage] Failed to update embed for guild ${guild.id}:`, err);
@@ -283,18 +342,19 @@ async function updateAllGuilds(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Polling loop
+// Polling loop (each profile backs off independently)
 // ---------------------------------------------------------------------------
 
-async function poll(): Promise<void> {
-  await fetchUsage();
+async function poll(profile: string): Promise<void> {
+  await fetchUsage(profile);
   await updateAllGuilds();
-  schedulePoll();
+  schedulePoll(profile);
 }
 
-function schedulePoll(): void {
-  if (pollTimer) clearTimeout(pollTimer);
-  pollTimer = setTimeout(() => void poll(), currentPollInterval);
+function schedulePoll(profile: string): void {
+  const state = stateFor(profile);
+  if (state.pollTimer) clearTimeout(state.pollTimer);
+  state.pollTimer = setTimeout(() => void poll(profile), state.pollInterval);
 }
 
 // ---------------------------------------------------------------------------
@@ -304,13 +364,14 @@ function schedulePoll(): void {
 export function setupUsageTracker(client: Client): void {
   trackerClient = client;
 
-  // Sessions emit rate_limit events when utilization changes; refresh promptly
+  // Sessions emit rate_limit events when utilization changes; refresh that account promptly
   // (rate-limited) rather than waiting for the next poll.
-  sessionManager.on('rate_limit', () => {
-    if (Date.now() - lastAttemptAt < EVENT_REFRESH_COOLDOWN) return;
-    void fetchUsage().then(() => updateAllGuilds());
+  sessionManager.on('rate_limit', (_guildId: string, _info: unknown, profile?: string) => {
+    const name = resolveProfileName(profile);
+    if (Date.now() - stateFor(name).lastAttemptAt < EVENT_REFRESH_COOLDOWN) return;
+    void fetchUsage(name).then(() => updateAllGuilds());
   });
 
-  // Initial fetch + start polling
-  void poll();
+  // Initial fetch + start polling, one loop per account
+  for (const p of getProfiles()) void poll(p.name);
 }

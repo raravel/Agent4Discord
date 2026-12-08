@@ -9,7 +9,7 @@ import {
 } from 'discord.js';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { removeSessionFromGuild } from '../sessions/sessionStore.js';
-import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
+import { buildStatusEmbed, COLORS, effortFromEmbed, permissionModeFromEmbed, profileFromEmbed } from '../formatters/embedBuilder.js';
 
 /**
  * Find the pinned status embed message in a channel.
@@ -68,6 +68,9 @@ export async function handleSessionStop(interaction: ButtonInteraction): Promise
       sessionId: session.sessionId || 'pending',
       costUsd: session.totalCostUsd,
       startedAt: session.createdAt,
+      permissionMode: session.permissionMode,
+      profile: session.profile,
+      effort: session.effort,
     });
     await statusMsg.edit({ embeds: [updatedEmbed], components: [buildDisabledControlRow()] });
   }
@@ -86,9 +89,8 @@ export async function handleSessionArchive(interaction: ButtonInteraction): Prom
 
   // Stop session if it is still running
   if (session) {
-    if (session.state !== 'stopped' && session.state !== 'archived') {
-      sessionManager.stopSession(channelId);
-    }
+    // removeSession stops it if still running and frees the in-memory slot
+    sessionManager.removeSession(channelId);
     removeSessionFromGuild(session.guildId, channelId);
   }
 
@@ -105,6 +107,9 @@ export async function handleSessionArchive(interaction: ButtonInteraction): Prom
       sessionId: session?.sessionId || statusMsg.embeds[0]?.fields.find((f) => f.name === 'Session ID')?.value || 'unknown',
       costUsd: session?.totalCostUsd ?? 0,
       startedAt: session?.createdAt ?? statusMsg.embeds[0]?.fields.find((f) => f.name === 'Started')?.value ?? 'unknown',
+      permissionMode: session?.permissionMode ?? permissionModeFromEmbed(statusMsg.embeds[0]),
+      profile: session?.profile ?? profileFromEmbed(statusMsg.embeds[0]),
+      effort: session?.effort ?? effortFromEmbed(statusMsg.embeds[0]),
     });
     await statusMsg.edit({ embeds: [updatedEmbed], components: [buildDisabledControlRow()] });
   }

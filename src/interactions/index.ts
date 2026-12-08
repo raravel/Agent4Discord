@@ -10,7 +10,10 @@ import {
   handleModelCancel,
   handleModelConfirm,
   handleModelSelect,
+  handleEffortSelect,
+  handleDisplayModeCycle,
   handlePermModeSelect,
+  handleProfileSelect,
   handleResumeBack,
   handleResumeBrowse,
   handleResumeSession,
@@ -96,6 +99,21 @@ export async function routeInteraction(
         await interaction.reply({ content: 'Unknown model selection action.', ephemeral: true });
         return;
     }
+  }
+
+  if (customId === 'a4d:profile:select') {
+    await handleProfileSelect(interaction as StringSelectMenuInteraction);
+    return;
+  }
+
+  if (customId === 'a4d:effort:select') {
+    await handleEffortSelect(interaction as StringSelectMenuInteraction);
+    return;
+  }
+
+  if (customId === 'a4d:display-mode:cycle') {
+    await handleDisplayModeCycle(interaction as ButtonInteraction);
+    return;
   }
 
   if (customId === 'a4d:perm-mode:select') {

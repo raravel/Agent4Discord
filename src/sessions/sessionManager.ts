@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import {
   query,
   type CanUseTool,
+  type EffortLevel,
   type PermissionMode,
   type Query,
   type SDKUserMessage,
@@ -17,6 +18,7 @@ import { AttachmentBuilder, GuildPremiumTier, type Client, type TextChannel } fr
 import { resolvePlugins } from '../utils/plugins.js';
 import { getClaudeExecutable } from '../utils/claudeCli.js';
 import { createDiscordToolServer, getUploadLimit } from '../tools/discordTools.js';
+import { profileEnv, resolveProfileName } from '../profiles.js';
 
 export type SessionState = 'idle' | 'running' | 'stopped' | 'archived';
 
@@ -29,6 +31,10 @@ export interface ActiveSession {
   cwd: string;
   state: SessionState;
   permissionMode: PermissionMode;
+  /** Claude account profile the CLI process runs under. */
+  profile: string;
+  /** Reasoning effort; undefined means the model's default. */
+  effort?: EffortLevel;
   totalCostUsd: number;
   createdAt: string;
   resolveNext: ((msg: SDKUserMessage) => void) | null;
@@ -47,7 +53,11 @@ class SessionManager extends EventEmitter {
     canUseTool?: CanUseTool,
     client?: Client,
     permissionMode?: PermissionMode,
+    profile?: string,
+    effort?: EffortLevel,
   ): ActiveSession {
+    const profileName = resolveProfileName(profile);
+    const env = profileEnv(profileName);
     const controller = new AbortController();
 
     let resolveNext: ((msg: SDKUserMessage) => void) | null = null;
@@ -85,6 +95,8 @@ class SessionManager extends EventEmitter {
         abortController: controller,
         canUseTool,
         plugins,
+        ...(effort && { effort }),
+        ...(env && { env }),
         ...(Object.keys(mcpServers).length > 0 && { mcpServers }),
         ...(allowedTools.length > 0 && { allowedTools }),
       },
@@ -99,6 +111,8 @@ class SessionManager extends EventEmitter {
       cwd,
       state: 'running',
       permissionMode: permissionMode ?? 'default',
+      profile: profileName,
+      ...(effort && { effort }),
       totalCostUsd: 0,
       createdAt: new Date().toISOString(),
       resolveNext: null,
@@ -133,7 +147,11 @@ class SessionManager extends EventEmitter {
     canUseTool?: CanUseTool,
     client?: Client,
     permissionMode?: PermissionMode,
+    profile?: string,
+    effort?: EffortLevel,
   ): ActiveSession {
+    const profileName = resolveProfileName(profile);
+    const env = profileEnv(profileName);
     const controller = new AbortController();
 
     let resolveNext: ((msg: SDKUserMessage) => void) | null = null;
@@ -172,6 +190,8 @@ class SessionManager extends EventEmitter {
         resume: sessionId,
         canUseTool,
         plugins,
+        ...(effort && { effort }),
+        ...(env && { env }),
         ...(Object.keys(mcpServers).length > 0 && { mcpServers }),
         ...(allowedTools.length > 0 && { allowedTools }),
       },
@@ -186,6 +206,8 @@ class SessionManager extends EventEmitter {
       cwd,
       state: 'running',
       permissionMode: permissionMode ?? 'default',
+      profile: profileName,
+      ...(effort && { effort }),
       totalCostUsd: 0,
       createdAt: new Date().toISOString(),
       resolveNext: null,
@@ -246,6 +268,26 @@ class SessionManager extends EventEmitter {
 
   getAllSessions(): ActiveSession[] {
     return [...this.sessions.values()];
+  }
+
+  /**
+   * Count sessions that are still live (idle or running) for a user in a guild.
+   * Stopped/archived sessions may linger in the map (e.g. so the channel can be
+   * resumed) and must not count toward the concurrent session limit.
+   */
+  countLiveSessions(userId: string, guildId: string): number {
+    let count = 0;
+    for (const s of this.sessions.values()) {
+      if (
+        s.userId === userId &&
+        s.guildId === guildId &&
+        s.state !== 'stopped' &&
+        s.state !== 'archived'
+      ) {
+        count++;
+      }
+    }
+    return count;
   }
 
   private _buildSendFile(client: Client, channelId: string, guildId: string) {
@@ -326,7 +368,7 @@ class SessionManager extends EventEmitter {
             const anyMsg = msg as any;
             if (anyMsg.type === 'rate_limit_event' && anyMsg.rate_limit_info) {
               console.log('[sdk:rate_limit]', JSON.stringify(anyMsg.rate_limit_info));
-              this.emit('rate_limit', session.guildId, anyMsg.rate_limit_info);
+              this.emit('rate_limit', session.guildId, anyMsg.rate_limit_info, session.profile);
             }
             break;
           }
@@ -338,6 +380,8 @@ class SessionManager extends EventEmitter {
         err,
       );
       session.state = 'stopped';
+      // A session replaced in place (e.g. profile switch) closes its old query; that's not an error
+      if (this.sessions.get(session.channelId) !== session) return;
       this.emit('error', session.channelId, err);
     }
   }

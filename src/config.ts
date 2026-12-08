@@ -2,12 +2,22 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
+/**
+ * How much of a turn is posted to Discord: 'focus' only the final reply, 'compact' the final reply
+ * plus one live status line, 'full' everything (streaming, thinking, tool threads).
+ */
+export type DisplayMode = 'focus' | 'compact' | 'full';
+
 export interface AppConfig {
   discordToken: string;
   discordClientId: string;
   claudeModel: string;
   permissionMode: string;
   logLevel: string;
+  /** Bot-wide default; a channel can override it with `/a4d display`. */
+  displayMode?: DisplayMode;
+  /** Extra Claude accounts: `{ "<name>": "<CLAUDE_CONFIG_DIR>" }`. "default" always uses ~/.claude. */
+  profiles?: Record<string, string>;
 }
 
 export const CONFIG_DIR: string = path.join(os.homedir(), '.agent4discord');
@@ -49,7 +59,17 @@ export function loadConfig(): AppConfig {
     claudeModel: (typeof obj['claudeModel'] === 'string' ? obj['claudeModel'] : DEFAULTS.claudeModel) as string,
     permissionMode: (typeof obj['permissionMode'] === 'string' ? obj['permissionMode'] : DEFAULTS.permissionMode) as string,
     logLevel: (typeof obj['logLevel'] === 'string' ? obj['logLevel'] : DEFAULTS.logLevel) as string,
+    displayMode: resolveDisplayMode(obj['displayMode']),
+    ...(typeof obj['profiles'] === 'object' && obj['profiles'] !== null && {
+      profiles: obj['profiles'] as Record<string, string>,
+    }),
   };
+}
+
+/** A4D_DISPLAY_MODE env var wins over the config file; missing or unknown values fall back to 'focus'. */
+export function resolveDisplayMode(fromFile: unknown): DisplayMode {
+  const value = process.env['A4D_DISPLAY_MODE'] ?? fromFile;
+  return value === 'full' || value === 'compact' ? value : 'focus';
 }
 
 export function saveConfig(config: AppConfig): void {

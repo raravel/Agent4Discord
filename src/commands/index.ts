@@ -13,6 +13,9 @@ import { handleSh } from './sh.js';
 import { handleBrowser } from './browser.js';
 import { handlePermission as handlePermissionCmd } from './permission.js';
 import { handleFork } from './fork.js';
+import { handleProfile } from './profile.js';
+import { handleDisplay } from './display.js';
+import { handleEffort } from './effort.js';
 
 /** Handler function type for slash commands. */
 export type CommandHandler = (interaction: ChatInputCommandInteraction) => Promise<void>;
@@ -67,6 +70,48 @@ const a4dCommand = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub.setName('fork').setDescription('Fork this session into a new channel')
+  )
+  .addSubcommand((sub) =>
+    sub.setName('profile')
+      .setDescription('Switch the Claude account this session runs on (keeps the conversation)')
+      .addStringOption((opt) =>
+        opt.setName('name')
+          .setDescription('Profile name from config.json')
+          .setRequired(true)
+          .setAutocomplete(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub.setName('effort')
+      .setDescription('Show or change the reasoning effort for this session')
+      .addStringOption((opt) =>
+        opt.setName('level')
+          .setDescription('Omit to see the current effort')
+          .setRequired(false)
+          .addChoices(
+            { name: "default: the model's default", value: 'default' },
+            { name: 'low', value: 'low' },
+            { name: 'medium', value: 'medium' },
+            { name: 'high', value: 'high' },
+            { name: 'xhigh: extra high', value: 'xhigh' },
+            { name: 'max', value: 'max' },
+          )
+      )
+  )
+  .addSubcommand((sub) =>
+    sub.setName('display')
+      .setDescription('Show or change how much of each turn this channel shows')
+      .addStringOption((opt) =>
+        opt.setName('mode')
+          .setDescription('Omit to see the current mode')
+          .setRequired(false)
+          .addChoices(
+            { name: 'focus: only the final reply', value: 'focus' },
+            { name: 'compact: final reply + one live status line', value: 'compact' },
+            { name: 'full: streaming, thinking, tool threads, diffs', value: 'full' },
+            { name: 'default: follow config.json', value: 'default' },
+          )
+      )
   );
 
 /** Map of command names to their handler functions. */
@@ -94,6 +139,12 @@ commands.set('a4d', async (interaction: ChatInputCommandInteraction) => {
     await handlePermissionCmd(interaction);
   } else if (subcommand === 'fork') {
     await handleFork(interaction);
+  } else if (subcommand === 'profile') {
+    await handleProfile(interaction);
+  } else if (subcommand === 'display') {
+    await handleDisplay(interaction);
+  } else if (subcommand === 'effort') {
+    await handleEffort(interaction);
   }
 });
 

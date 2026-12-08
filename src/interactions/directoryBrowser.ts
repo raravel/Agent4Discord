@@ -19,7 +19,17 @@ import {
   type TextChannel,
 } from 'discord.js';
 import { listSessions, getSessionMessages, type PermissionMode, type SDKSessionInfo } from '@anthropic-ai/claude-agent-sdk';
-import { getDefaultModel, getModelLabel, getModels, MAX_DISCORD_CHOICES } from '../sessions/modelCatalog.js';
+import { EFFORT_LABELS, effortLabel, isEffortLevel, type EffortLevel } from '../sessions/effort.js';
+import { getDefaultModel, getEffortLevels, getModelLabel, getModels, MAX_DISCORD_CHOICES } from '../sessions/modelCatalog.js';
+import {
+  DISPLAY_MODE_INFO,
+  DISPLAY_MODES,
+  getDefaultDisplayMode,
+  isDisplayMode,
+  setChannelDisplayMode,
+  type DisplayMode,
+} from '../sessions/displayMode.js';
+import { DEFAULT_PROFILE, defaultClaudeDir, getProfiles, hasMultipleProfiles, resolveProfileName } from '../profiles.js';
 import { isPathSafe, listDirectories } from '../utils/filesystem.js';
 import { chunkMessage } from '../formatters/chunker.js';
 import { loadGuildConfig } from '../guild.js';
@@ -376,10 +386,8 @@ export async function handleSessionStart(interaction: ButtonInteraction): Promis
   }
 
   // Enforce concurrent session limit
-  const userSessions = sessionManager.getAllSessions().filter(
-    (s) => s.userId === interaction.user.id && s.guildId === guild.id,
-  );
-  if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+  const liveCount = sessionManager.countLiveSessions(interaction.user.id, guild.id);
+  if (liveCount >= MAX_SESSIONS_PER_USER) {
     await interaction.reply({
       content: `You already have ${MAX_SESSIONS_PER_USER} active sessions. Stop one before starting a new one.`,
       ephemeral: true,
@@ -388,104 +396,203 @@ export async function handleSessionStart(interaction: ButtonInteraction): Promis
   }
 
   // Show ephemeral model picker instead of immediately creating the session
-  const defaultModel = getDefaultModel();
-  const modelSelect = buildModelSelectMenu(defaultModel);
-
-  const modelRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(modelSelect);
-
-  const permSelect = new StringSelectMenuBuilder()
-    .setCustomId('a4d:perm-mode:select')
-    .setPlaceholder('Permission mode...')
-    .addOptions(
-      { label: 'Default (ask for everything)', value: 'default', default: true },
-      { label: 'Accept Edits (auto-approve file changes)', value: 'acceptEdits' },
-      { label: 'Bypass Permissions (auto-approve all)', value: 'bypassPermissions', description: '⚠️ Dangerous' },
-      { label: 'Plan Mode (read-only)', value: 'plan' },
-    );
-
-  const permRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(permSelect);
-
-  const buttonRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-    new ButtonBuilder().setCustomId('a4d:model:confirm').setLabel('Start Session').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('a4d:model:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-  );
-
-  const embed = new EmbedBuilder()
-    .setTitle('Select Model')
-    .setDescription('Choose the Claude model and permission mode for this session.')
-    .setFooter({ text: `${state.path} | model:${defaultModel} | perm:default` })
-    .setColor(0x5865f2);
-
   await interaction.reply({
-    embeds: [embed],
-    components: [modelRow, permRow, buttonRow],
+    ...buildStartPicker({
+      cwd: state.path,
+      model: getDefaultModel(),
+      perm: 'default',
+      profile: DEFAULT_PROFILE,
+      effort: '',
+      display: getDefaultDisplayMode(),
+    }),
     ephemeral: true,
   });
 }
 
-// ---------------------------------------------------------------------------
-// Model footer parser
-// ---------------------------------------------------------------------------
+const PERM_LABELS: Record<string, string> = {
+  default: 'Default',
+  acceptEdits: 'Accept Edits',
+  bypassPermissions: 'Bypass Permissions',
+  plan: 'Plan Mode',
+};
 
-function parseModelFooter(interaction: ButtonInteraction | StringSelectMenuInteraction): { path: string; model: string; perm: PermissionMode } {
-  const text = interaction.message.embeds[0]?.footer?.text ?? '';
-  const parts = text.split(' | ');
-  const pathValue = parts[0] || os.homedir();
-  let model = 'opus';
-  let perm: PermissionMode = 'default';
-  const validPerms: PermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk'];
-  for (const part of parts) {
-    if (part.startsWith('model:')) model = part.slice(6);
-    if (part.startsWith('perm:')) {
-      const val = part.slice(5);
-      if (validPerms.includes(val as PermissionMode)) perm = val as PermissionMode;
-    }
+const VALID_PERMS: PermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk'];
+
+interface StartPickerState {
+  cwd: string;
+  model: string;
+  perm: PermissionMode;
+  profile: string;
+  /** '' = the model's default effort. */
+  effort: EffortLevel | '';
+  display: DisplayMode;
+}
+
+type PickerRow = ActionRowBuilder<MessageActionRowComponentBuilder>;
+
+function pickerRow(...components: MessageActionRowComponentBuilder[]): PickerRow {
+  return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(...components);
+}
+
+/**
+ * Build the ephemeral session start picker. All choices live in the embed footer so each
+ * interaction can rebuild the picker without server-side state.
+ * Discord allows at most 5 component rows (model, effort, permissions, account, buttons), so the
+ * display mode is a button next to Start/Cancel that cycles through the modes.
+ */
+function buildStartPicker(state: StartPickerState): {
+  embeds: EmbedBuilder[];
+  components: PickerRow[];
+} {
+  const effortLevels = getEffortLevels(state.model);
+  const rows: PickerRow[] = [pickerRow(buildModelSelectMenu(state.model))];
+  const lines = [
+    'Choose how this session runs.',
+    `Model: **${getModelLabel(state.model)}**`,
+  ];
+
+  if (effortLevels.length > 0) {
+    rows.push(pickerRow(buildEffortSelectMenu(effortLevels, state.effort)));
+    lines.push(`Effort: **${effortLabel(state.effort)}**`);
   }
-  return { path: pathValue, model, perm };
+
+  rows.push(pickerRow(buildPermSelectMenu(state.perm)));
+  lines.push(`Permissions: **${PERM_LABELS[state.perm] ?? state.perm}**`);
+
+  if (hasMultipleProfiles()) {
+    rows.push(pickerRow(buildProfileSelectMenu(state.profile)));
+    lines.push(`Account: **${state.profile}**`);
+  }
+
+  const display = DISPLAY_MODE_INFO[state.display];
+  lines.push(`Display: **${display.label}** (${display.description.toLowerCase()}). Press the Display button to switch.`);
+
+  rows.push(pickerRow(
+    new ButtonBuilder().setCustomId('a4d:model:confirm').setLabel('Start Session').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('a4d:model:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('a4d:display-mode:cycle').setLabel(`Display: ${display.label}`).setEmoji('🔁').setStyle(ButtonStyle.Primary),
+  ));
+
+  const footer = [
+    state.cwd,
+    `model:${state.model}`,
+    `perm:${state.perm}`,
+    `profile:${state.profile}`,
+    `effort:${state.effort || 'default'}`,
+    `display:${state.display}`,
+  ].join(' | ');
+
+  const embed = new EmbedBuilder()
+    .setTitle('Start Session')
+    .setDescription(lines.join('\n'))
+    .setFooter({ text: footer })
+    .setColor(0x5865f2);
+
+  return { embeds: [embed], components: rows };
+}
+
+function buildProfileSelectMenu(selectedProfile: string): StringSelectMenuBuilder {
+  return new StringSelectMenuBuilder()
+    .setCustomId('a4d:profile:select')
+    .setPlaceholder('Claude account...')
+    .addOptions(
+      getProfiles().slice(0, MAX_DISCORD_CHOICES).map((p) => ({
+        label: p.name,
+        value: p.name,
+        description: (p.configDir ? displayPath(p.configDir) : displayPath(defaultClaudeDir())).slice(0, 100),
+        default: p.name === selectedProfile,
+      })),
+    );
+}
+
+function buildEffortSelectMenu(levels: EffortLevel[], selected: EffortLevel | ''): StringSelectMenuBuilder {
+  return new StringSelectMenuBuilder()
+    .setCustomId('a4d:effort:select')
+    .setPlaceholder('Effort...')
+    .addOptions(
+      { label: 'Default effort', value: 'default', description: "Use the model's default", default: !selected },
+      ...levels.map((level) => ({
+        label: `${EFFORT_LABELS[level]} effort`,
+        value: level,
+        default: level === selected,
+      })),
+    );
 }
 
 // ---------------------------------------------------------------------------
-// Model selection handlers
+// Start picker footer parser
+// ---------------------------------------------------------------------------
+
+function parseStartPicker(interaction: ButtonInteraction | StringSelectMenuInteraction): StartPickerState {
+  const text = interaction.message.embeds[0]?.footer?.text ?? '';
+  const [cwd, ...parts] = text.split(' | ');
+  const state: StartPickerState = {
+    cwd: cwd || os.homedir(),
+    model: 'opus',
+    perm: 'default',
+    profile: DEFAULT_PROFILE,
+    effort: '',
+    display: getDefaultDisplayMode(),
+  };
+  for (const part of parts) {
+    const sep = part.indexOf(':');
+    const key = part.slice(0, sep);
+    const value = part.slice(sep + 1);
+    if (key === 'model') state.model = value;
+    else if (key === 'profile') state.profile = resolveProfileName(value);
+    else if (key === 'perm' && VALID_PERMS.includes(value as PermissionMode)) state.perm = value as PermissionMode;
+    else if (key === 'effort' && isEffortLevel(value)) state.effort = value;
+    else if (key === 'display' && isDisplayMode(value)) state.display = value;
+  }
+  return state;
+}
+
+// ---------------------------------------------------------------------------
+// Start picker handlers
 // ---------------------------------------------------------------------------
 
 /**
- * Handle model select menu -- update the embed footer with the chosen model.
+ * Handle model select menu. Drops the chosen effort if the new model does not offer it.
  */
 export async function handleModelSelect(interaction: StringSelectMenuInteraction): Promise<void> {
   const selected = interaction.values[0];
   if (!selected) return;
 
-  const { path: cwdPath, perm } = parseModelFooter(interaction);
+  const state = parseStartPicker(interaction);
+  const effort = state.effort && getEffortLevels(selected).includes(state.effort) ? state.effort : '';
+  await interaction.update(buildStartPicker({ ...state, model: selected, effort }));
+}
 
-  const modelSelect = buildModelSelectMenu(selected);
+/**
+ * Handle effort select menu ('default' = the model's default effort).
+ */
+export async function handleEffortSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+  const selected = interaction.values[0];
+  if (!selected) return;
 
-  const modelRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(modelSelect);
+  const state = parseStartPicker(interaction);
+  const effort = isEffortLevel(selected) ? selected : '';
+  await interaction.update(buildStartPicker({ ...state, effort }));
+}
 
-  const permSelect = buildPermSelectMenu(perm);
-  const permRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(permSelect);
+/**
+ * Handle profile select menu -- update the embed footer with the chosen Claude account.
+ */
+export async function handleProfileSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+  const selected = interaction.values[0];
+  if (!selected) return;
 
-  const buttonRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-    new ButtonBuilder().setCustomId('a4d:model:confirm').setLabel('Start Session').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('a4d:model:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-  );
+  const state = parseStartPicker(interaction);
+  await interaction.update(buildStartPicker({ ...state, profile: resolveProfileName(selected) }));
+}
 
-  const permLabels: Record<string, string> = {
-    default: 'Default',
-    acceptEdits: 'Accept Edits',
-    bypassPermissions: 'Bypass Permissions',
-    plan: 'Plan Mode',
-  };
-
-  const embed = new EmbedBuilder()
-    .setTitle('Select Model')
-    .setDescription(`Choose the Claude model and permission mode for this session.\nModel: **${getModelLabel(selected)}**\nPermissions: **${permLabels[perm] ?? perm}**`)
-    .setFooter({ text: `${cwdPath} | model:${selected} | perm:${perm}` })
-    .setColor(0x5865f2);
-
-  await interaction.update({
-    embeds: [embed],
-    components: [modelRow, permRow, buttonRow],
-  });
+/**
+ * Handle the Display button -- cycle focus → compact → full.
+ */
+export async function handleDisplayModeCycle(interaction: ButtonInteraction): Promise<void> {
+  const state = parseStartPicker(interaction);
+  const next = DISPLAY_MODES[(DISPLAY_MODES.indexOf(state.display) + 1) % DISPLAY_MODES.length];
+  await interaction.update(buildStartPicker({ ...state, display: next }));
 }
 
 function buildModelSelectMenu(selectedModel: string): StringSelectMenuBuilder {
@@ -523,46 +630,17 @@ function buildPermSelectMenu(selectedPerm: string): StringSelectMenuBuilder {
  */
 export async function handlePermModeSelect(interaction: StringSelectMenuInteraction): Promise<void> {
   const selected = interaction.values[0];
-  if (!selected) return;
+  if (!selected || !VALID_PERMS.includes(selected as PermissionMode)) return;
 
-  const { path: cwdPath, model } = parseModelFooter(interaction);
-
-  const permLabels: Record<string, string> = {
-    default: 'Default',
-    acceptEdits: 'Accept Edits',
-    bypassPermissions: 'Bypass Permissions',
-    plan: 'Plan Mode',
-  };
-
-  const modelSelect = buildModelSelectMenu(model);
-
-  const modelRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(modelSelect);
-
-  const permSelect = buildPermSelectMenu(selected);
-  const permRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(permSelect);
-
-  const buttonRow = new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-    new ButtonBuilder().setCustomId('a4d:model:confirm').setLabel('Start Session').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('a4d:model:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-  );
-
-  const embed = new EmbedBuilder()
-    .setTitle('Select Model')
-    .setDescription(`Choose the Claude model and permission mode for this session.\nModel: **${getModelLabel(model)}**\nPermissions: **${permLabels[selected] ?? selected}**`)
-    .setFooter({ text: `${cwdPath} | model:${model} | perm:${selected}` })
-    .setColor(0x5865f2);
-
-  await interaction.update({
-    embeds: [embed],
-    components: [modelRow, permRow, buttonRow],
-  });
+  const state = parseStartPicker(interaction);
+  await interaction.update(buildStartPicker({ ...state, perm: selected as PermissionMode }));
 }
 
 /**
  * Handle model confirm button -- create session channel and start a Claude Code session.
  */
 export async function handleModelConfirm(interaction: ButtonInteraction): Promise<void> {
-  const { path: cwdPath, model, perm: permissionMode } = parseModelFooter(interaction);
+  const { cwd: cwdPath, model, perm: permissionMode, profile, effort, display } = parseStartPicker(interaction);
   const guild = interaction.guild;
 
   if (!guild) {
@@ -577,10 +655,8 @@ export async function handleModelConfirm(interaction: ButtonInteraction): Promis
   }
 
   // Re-check concurrent session limit
-  const userSessions = sessionManager.getAllSessions().filter(
-    (s) => s.userId === interaction.user.id && s.guildId === guild.id,
-  );
-  if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+  const liveCount = sessionManager.countLiveSessions(interaction.user.id, guild.id);
+  if (liveCount >= MAX_SESSIONS_PER_USER) {
     await interaction.update({
       content: `You already have ${MAX_SESSIONS_PER_USER} active sessions. Stop one before starting a new one.`,
       embeds: [],
@@ -605,7 +681,16 @@ export async function handleModelConfirm(interaction: ButtonInteraction): Promis
       parent: guildConfig.sessionsCategoryId,
     });
 
-    // Start Claude Code session with selected model and permission mode
+    // Only store a channel override when it differs, so the channel keeps following the default
+    if (display !== getDefaultDisplayMode()) {
+      try {
+        setChannelDisplayMode(guild.id, channel.id, display);
+      } catch (err) {
+        console.error('[session-start] Failed to save display mode:', err);
+      }
+    }
+
+    // Start Claude Code session with the selected model, effort and permission mode
     const session = sessionManager.createSession(
       guild.id,
       interaction.user.id,
@@ -615,10 +700,12 @@ export async function handleModelConfirm(interaction: ButtonInteraction): Promis
       createPermissionCallback(channel as TextChannel, interaction.user.id),
       interaction.client,
       permissionMode,
+      profile,
+      effort || undefined,
     );
 
     // Persist to guild config
-    saveSessionToGuild(guild.id, channel.id, session.sessionId || '', cwdPath, interaction.user.id);
+    saveSessionToGuild(guild.id, channel.id, session.sessionId || '', cwdPath, interaction.user.id, profile);
 
     // Post and pin status embed with controls
     const statusEmbed = buildStatusEmbed({
@@ -630,6 +717,8 @@ export async function handleModelConfirm(interaction: ButtonInteraction): Promis
       costUsd: 0,
       startedAt: new Date().toISOString(),
       permissionMode,
+      profile,
+      effort: effort || undefined,
     });
 
     const statusMsg = await channel.send({ embeds: [statusEmbed] });
@@ -827,10 +916,8 @@ export async function handleResumeStart(interaction: ButtonInteraction): Promise
   }
 
   // Enforce concurrent session limit
-  const userSessions = sessionManager.getAllSessions().filter(
-    (s) => s.userId === interaction.user.id && s.guildId === guild.id,
-  );
-  if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+  const liveCount = sessionManager.countLiveSessions(interaction.user.id, guild.id);
+  if (liveCount >= MAX_SESSIONS_PER_USER) {
     await interaction.reply({
       content: `You already have ${MAX_SESSIONS_PER_USER} active sessions. Stop one before resuming another.`,
       ephemeral: true,

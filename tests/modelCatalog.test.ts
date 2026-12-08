@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   getDefaultModel,
+  getEffortLevels,
   getModelLabel,
   getModels,
   isKnownModel,
@@ -55,6 +56,23 @@ describe('modelCatalog', () => {
     const before = getModels();
     setModels([{ value: 'default', displayName: 'Default', description: '' }]);
     expect(getModels()).toBe(before);
+  });
+});
+
+describe('getEffortLevels', () => {
+  beforeEach(() => resetModels());
+
+  it('offers every level when the model list has no effort info', () => {
+    expect(getEffortLevels('opus')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+  });
+
+  it('uses the reported levels and offers none for models without effort support', () => {
+    setModels([
+      { value: 'opus', displayName: 'Opus', description: '', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'max'] },
+      { value: 'haiku', displayName: 'Haiku', description: '', supportsEffort: false },
+    ]);
+    expect(getEffortLevels('opus')).toEqual(['low', 'high', 'max']);
+    expect(getEffortLevels('haiku')).toEqual([]);
   });
 });
 

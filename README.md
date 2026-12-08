@@ -139,7 +139,8 @@ Permission prompts appear in every mode, because the turn cannot continue withou
   Press it to cycle focus → compact → full.
 - **Per channel, later:** run `/a4d display mode:<focus|compact|full>` in a session channel. `mode:default`
   removes the channel's setting so it follows the bot-wide default again. Run `/a4d display` without an option to
-  see the current mode. The setting is saved in the guild config, so it survives restarts, `/a4d resume` and `/a4d profile`.
+  see the current mode. The setting is saved in the guild config, so it survives restarts, `/a4d resume` and `/a4d profile`,
+  and `/a4d fork` copies it to the new channel.
 - **Bot-wide default:** `"displayMode"` in `config.json` (`focus` when missing), or start the bot with
   `A4D_DISPLAY_MODE=compact` (the environment variable wins). Restart the bot after changing either one.
 

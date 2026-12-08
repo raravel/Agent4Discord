@@ -41,6 +41,20 @@ export interface ActiveSession {
   abortController: AbortController;
 }
 
+type ResumeArgs = [
+  guildId: string,
+  userId: string,
+  channelId: string,
+  sessionId: string,
+  cwd: string,
+  model?: string,
+  canUseTool?: CanUseTool,
+  client?: Client,
+  permissionMode?: PermissionMode,
+  profile?: string,
+  effort?: EffortLevel,
+];
+
 class SessionManager extends EventEmitter {
   private sessions = new Map<string, ActiveSession>();
 
@@ -132,14 +146,33 @@ class SessionManager extends EventEmitter {
       configurable: true,
     });
 
-    // Per-turn UI state from a previous session in this channel must not carry over
-    this.emit('session_start', channelId);
-    this.sessions.set(channelId, session);
+    this.attachSession(session);
     void this._processEvents(session);
     return session;
   }
 
-  resumeSession(
+  /** Resume a session and make it the channel's session right away. */
+  resumeSession(...args: ResumeArgs): ActiveSession {
+    return this._resume(true, ...args);
+  }
+
+  /**
+   * Resume a session without making it the channel's session yet: its CLI starts, but messages
+   * keep going to the current session and a startup failure is not reported to the channel.
+   * Call attachSession once it is known to work.
+   */
+  resumeDetached(...args: ResumeArgs): ActiveSession {
+    return this._resume(false, ...args);
+  }
+
+  /** Make `session` its channel's session. Per-turn UI state of the previous one is cleared. */
+  attachSession(session: ActiveSession): void {
+    this.emit('session_start', session.channelId);
+    this.sessions.set(session.channelId, session);
+  }
+
+  private _resume(
+    register: boolean,
     guildId: string,
     userId: string,
     channelId: string,
@@ -225,9 +258,7 @@ class SessionManager extends EventEmitter {
       configurable: true,
     });
 
-    // Per-turn UI state from a previous session in this channel must not carry over
-    this.emit('session_start', channelId);
-    this.sessions.set(channelId, session);
+    if (register) this.attachSession(session);
     void this._processEvents(session);
     return session;
   }
@@ -248,11 +279,6 @@ class SessionManager extends EventEmitter {
         parent_tool_use_id: null,
       } as SDKUserMessage);
     }
-  }
-
-  /** Make `session` its channel's session again, e.g. to undo a replacement that failed to start. */
-  restoreSession(session: ActiveSession): void {
-    this.sessions.set(session.channelId, session);
   }
 
   getSession(channelId: string): ActiveSession | null {
@@ -391,7 +417,8 @@ class SessionManager extends EventEmitter {
         err,
       );
       session.state = 'stopped';
-      // A session replaced in place (e.g. profile switch) closes its old query; that's not an error
+      // A session that is not (or no longer) the channel's -- replaced by a profile switch, or a
+      // detached one still being checked -- must not report its failure to the channel
       if (this.sessions.get(session.channelId) !== session) return;
       this.emit('error', session.channelId, err);
     }

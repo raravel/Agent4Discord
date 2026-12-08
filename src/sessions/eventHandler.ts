@@ -158,6 +158,19 @@ function formatTokens(count: number): string {
 // Compact-mode status line per channel for the current turn
 const compactTurns = new Map<string, CompactProgress>();
 
+// Final-reply bookkeeping, so a display mode switch mid-turn neither drops nor repeats the reply:
+// the API message currently streaming, the last one whose text was streamed live, and whether
+// the latest assistant message with text was shown (streamed or posted) by the time it arrived
+const streamingMessage = new Map<string, string>();
+const streamedTextMessage = new Map<string, string>();
+const finalTextShown = new Map<string, boolean>();
+
+function clearTurnText(channelId: string): void {
+  streamingMessage.delete(channelId);
+  streamedTextMessage.delete(channelId);
+  finalTextShown.delete(channelId);
+}
+
 function compactFor(channelId: string, channel: TextChannel): CompactProgress {
   let progress = compactTurns.get(channelId);
   if (!progress) {
@@ -215,6 +228,10 @@ export function setupEventHandlers(client: Client): void {
     // msg may wrap the event in different shapes depending on SDK version
     const event = msg.event || msg;
 
+    if (event.type === 'message_start' && typeof event.message?.id === 'string') {
+      streamingMessage.set(channelId, event.message.id);
+    }
+
     if (event.type === 'content_block_start') {
       const blockType = event.content_block?.type;
       const mode = getDisplayMode(channelId);
@@ -227,6 +244,8 @@ export function setupEventHandlers(client: Client): void {
       if (blockType === 'text' || blockType === 'thinking') {
         const handler = new StreamHandler(textChannel, blockType);
         activeStreams.set(`${channelId}:${blockType}`, handler);
+        const messageId = streamingMessage.get(channelId);
+        if (blockType === 'text' && messageId) streamedTextMessage.set(channelId, messageId);
       }
     }
 
@@ -270,6 +289,16 @@ export function setupEventHandlers(client: Client): void {
   // --- Assistant messages ---
   sessionManager.on('assistant', async (channelId: string, msg: SDKAssistantMessage) => {
     const mode = getDisplayMode(channelId);
+
+    // Was this message's text shown? In full mode yes (streamed, or posted by the fallback below);
+    // otherwise only if it streamed live before a switch away from full
+    const blocks = (msg.message?.content ?? []) as Array<{ type: string; text?: string }>;
+    if (blocks.some((b) => b.type === 'text' && b.text)) {
+      const messageId = msg.message?.id;
+      const streamed = messageId !== undefined && streamedTextMessage.get(channelId) === messageId;
+      finalTextShown.set(channelId, mode === 'full' || streamed);
+    }
+
     if (mode === 'focus') return;
     const channel = client.channels.cache.get(channelId);
     if (!channel?.isTextBased()) return;
@@ -414,6 +443,9 @@ export function setupEventHandlers(client: Client): void {
   // --- Result events ---
   sessionManager.on('result', async (channelId: string, msg: SDKResultMessage) => {
     stopTyping(channelId);
+    // Read (and reset) the final-reply state before any early return below
+    const shown = finalTextShown.get(channelId);
+    clearTurnText(channelId);
     // Compact: turn the status line into its summary first, so it sits above the final reply
     await finishCompact(channelId, msg.subtype === 'success');
 
@@ -478,20 +510,21 @@ export function setupEventHandlers(client: Client): void {
       // Reaction cleanup is best-effort
     }
 
-    // Focus / compact: post only the final reply of the turn (the SDK's result text)
+    // Post the final reply (the SDK's result text) unless it was already shown live. Decided from
+    // what happened to the last assistant message, not the current mode, so a switch between that
+    // message and this result neither drops nor repeats it.
     const mode = getDisplayMode(channelId);
-    if (mode !== 'full') {
-      const resultAny = msg as any;
-      if (msg.subtype === 'success') {
-        const finalText: string = typeof resultAny.result === 'string' ? resultAny.result.trim() : '';
-        if (finalText) {
-          for (const chunk of chunkMessage(finalText)) {
-            await textChannel.send({ content: chunk, allowedMentions: NO_MENTIONS }).catch(() => {});
-          }
+    const postReply = shown === undefined ? mode !== 'full' : !shown;
+    if (msg.subtype === 'success') {
+      const resultText = (msg as any).result;
+      const finalText: string = typeof resultText === 'string' ? resultText.trim() : '';
+      if (postReply && finalText) {
+        for (const chunk of chunkMessage(finalText)) {
+          await textChannel.send({ content: chunk, allowedMentions: NO_MENTIONS }).catch(() => {});
         }
-      } else {
-        await textChannel.send(`Turn ended without a reply (${msg.subtype}).`).catch(() => {});
       }
+    } else if (mode !== 'full') {
+      await textChannel.send(`Turn ended without a reply (${msg.subtype}).`).catch(() => {});
     }
 
     // Mention user with statusline info
@@ -560,8 +593,14 @@ export function setupEventHandlers(client: Client): void {
 
   // A turn cut short by Stop/Archive, or a session replaced in the channel, gets no 'result':
   // close its compact status line here so the next turn starts a fresh one
-  sessionManager.on('stopped', (channelId: string) => void finishCompact(channelId, false));
-  sessionManager.on('session_start', (channelId: string) => void finishCompact(channelId, false));
+  sessionManager.on('stopped', (channelId: string) => {
+    clearTurnText(channelId);
+    void finishCompact(channelId, false);
+  });
+  sessionManager.on('session_start', (channelId: string) => {
+    clearTurnText(channelId);
+    void finishCompact(channelId, false);
+  });
 
   sessionManager.on('error', async (channelId: string, _err: unknown) => {
     stopTyping(channelId);

@@ -7,6 +7,7 @@ import {
 } from 'discord.js';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
+import { getDisplayOverride, setChannelDisplayMode } from '../sessions/displayMode.js';
 import { loadGuildConfig } from '../guild.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
 import { createPermissionCallback } from '../interactions/permissionHandler.js';
@@ -90,6 +91,16 @@ export async function handleFork(
     );
 
     saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id, session.profile);
+
+    // Like profile, effort and permissions, the fork keeps the parent channel's display mode
+    const parentDisplay = getDisplayOverride(channel.id);
+    if (parentDisplay) {
+      try {
+        setChannelDisplayMode(guild.id, forkChannel.id, parentDisplay);
+      } catch (err) {
+        console.error('[fork] Failed to copy display mode:', err);
+      }
+    }
 
     const statusEmbed = buildStatusEmbed({
       status: 'Session Active (Fork)',

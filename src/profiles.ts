@@ -138,10 +138,12 @@ export function ensureSharedState(): void {
 }
 
 /**
- * Link `to` → `from`. Windows refuses symlinks without admin rights or Developer Mode (EPERM),
- * so fall back there to a junction for directories and a hard link for files; neither needs rights.
+ * Link `to` → `from`. Windows refuses symlinks without admin rights or Developer Mode (EPERM).
+ * There, directories fall back to a junction (needs no rights). Files are copied instead: a hard
+ * link would break unnoticed the first time the file is rewritten via rename, so an explicit copy
+ * (with a warning) is the honest option.
  */
-function linkShared(from: string, to: string): 'symlink' | 'junction' | 'hard link' {
+function linkShared(from: string, to: string): 'symlink' | 'junction' | 'copy' {
   const isDir = fs.statSync(from).isDirectory();
   try {
     fs.symlinkSync(from, to, isDir ? 'dir' : 'file');
@@ -153,8 +155,12 @@ function linkShared(from: string, to: string): 'symlink' | 'junction' | 'hard li
     fs.symlinkSync(from, to, 'junction');
     return 'junction';
   }
-  fs.linkSync(from, to);
-  return 'hard link';
+  fs.copyFileSync(from, to);
+  console.warn(
+    `[profiles] Copied ${from} to ${to} instead of linking it (Windows needs Developer Mode for file ` +
+    'symlinks). Later changes will not be shared between profiles; enable Developer Mode and delete the copy to share it.',
+  );
+  return 'copy';
 }
 
 /**

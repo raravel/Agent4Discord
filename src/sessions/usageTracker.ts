@@ -181,7 +181,7 @@ function formatLimit(label: string, limit: RateLimit | null | undefined): string
 
 function loginHint(profile: string): string {
   const dir = getProfiles().find((p) => p.name === profile)?.configDir;
-  return dir ? `CLAUDE_CONFIG_DIR=${dir} claude` : 'claude';
+  return dir ? `CLAUDE_CONFIG_DIR="${dir}" claude` : 'claude';
 }
 
 /** Discord allows at most 10 embeds per message. */
@@ -345,9 +345,24 @@ async function updateAllGuilds(): Promise<void> {
 // Polling loop (each profile backs off independently)
 // ---------------------------------------------------------------------------
 
+const GUILD_UPDATE_DEBOUNCE_MS = 1500;
+let guildUpdateTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Coalesce usage message edits: every message shows all accounts, so polls that finish close
+ * together (e.g. one per profile at startup) share a single edit per guild.
+ */
+function scheduleGuildUpdate(): void {
+  if (guildUpdateTimer) return;
+  guildUpdateTimer = setTimeout(() => {
+    guildUpdateTimer = null;
+    void updateAllGuilds();
+  }, GUILD_UPDATE_DEBOUNCE_MS);
+}
+
 async function poll(profile: string): Promise<void> {
   await fetchUsage(profile);
-  await updateAllGuilds();
+  scheduleGuildUpdate();
   schedulePoll(profile);
 }
 
@@ -369,7 +384,7 @@ export function setupUsageTracker(client: Client): void {
   sessionManager.on('rate_limit', (_guildId: string, _info: unknown, profile?: string) => {
     const name = resolveProfileName(profile);
     if (Date.now() - stateFor(name).lastAttemptAt < EVENT_REFRESH_COOLDOWN) return;
-    void fetchUsage(name).then(() => updateAllGuilds());
+    void fetchUsage(name).then(scheduleGuildUpdate);
   });
 
   // Initial fetch + start polling, one loop per account

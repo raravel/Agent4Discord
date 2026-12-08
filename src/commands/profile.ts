@@ -92,8 +92,8 @@ export async function handleProfile(interaction: ChatInputCommandInteraction): P
 
   let next: ActiveSession;
   try {
-    // resumeSession replaces the map entry; the old session keeps running until the new one is ready
-    next = sessionManager.resumeSession(
+    // Detached: the old session keeps the channel (messages, Stop, /a4d effort) until the new one is ready
+    next = sessionManager.resumeDetached(
       guild.id,
       session.userId,
       channel.id,
@@ -107,24 +107,43 @@ export async function handleProfile(interaction: ChatInputCommandInteraction): P
       session.effort,
     );
   } catch (err) {
-    sessionManager.restoreSession(session);
     console.error('[profile] Failed to switch profile:', err);
     await interaction.editReply(`Failed to switch profile: ${err}`);
     return;
   }
 
-  const problem = await checkReady(next, name);
+  let problem = await checkReady(next, name);
+  // /a4d effort may have changed the old session while we waited
+  if (!problem && next.effort !== session.effort) {
+    try {
+      await next.query.applyFlagSettings({ effortLevel: session.effort ?? null });
+      next.effort = session.effort;
+    } catch (err) {
+      problem = `could not apply the effort level (${err instanceof Error ? err.message : String(err)})`;
+    }
+  }
+  // A message or Stop may have reached the old session while we waited. From here to
+  // attachSession nothing awaits, so no new message can slip in between.
+  if (!problem && session.state !== 'idle') {
+    problem = session.state === 'running'
+      ? 'Claude started a new turn meanwhile. Try again once it finishes'
+      : 'the session was stopped meanwhile';
+  }
   if (problem) {
-    // Put the old session back first, so closing the new one is a silent no-op for the channel
-    sessionManager.restoreSession(session);
     next.query.close();
     next.state = 'stopped';
     await interaction.editReply(`Could not switch to **${name}**: ${problem}. The session stays on **${previous}**.`);
     return;
   }
 
+  // Carry over what the channel shows and what may have changed during the wait
   next.totalCostUsd = session.totalCostUsd;
+  next.createdAt = session.createdAt;
+  next.permissionMode = session.permissionMode;
   next.state = 'idle';
+
+  sessionManager.attachSession(next);
+  // No longer the channel's session, so closing it is silent
   session.query.close();
   session.state = 'stopped';
 
@@ -166,7 +185,7 @@ async function checkReady(session: ActiveSession, profile: string): Promise<stri
       }),
     ]);
     if (isLoggedIn(info)) return null;
-    return `account **${profile}** is not logged in. Run \`CLAUDE_CONFIG_DIR=${profileConfigDir(profile)} claude\`, then \`/login\``;
+    return `account **${profile}** is not logged in. Run \`CLAUDE_CONFIG_DIR="${profileConfigDir(profile)}" claude\`, then \`/login\``;
   } catch (err) {
     return `Claude Code did not start (${err instanceof Error ? err.message : String(err)})`;
   } finally {

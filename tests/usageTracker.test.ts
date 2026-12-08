@@ -97,7 +97,7 @@ describe('usageTracker', () => {
     expect(main.title).toBe('📊 Claude Usage — default');
     expect(main.fields?.[0].value).toContain('**20%**');
     expect(work.title).toBe('📊 Claude Usage — work');
-    expect(work.description).toContain('CLAUDE_CONFIG_DIR=/tmp/claude-work claude');
+    expect(work.description).toContain('CLAUDE_CONFIG_DIR="/tmp/claude-work" claude');
     profiles.setProfiles([{ name: profiles.DEFAULT_PROFILE }]);
   });
 });

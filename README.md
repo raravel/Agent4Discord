@@ -104,9 +104,14 @@ A4D - General
 └── #a4d-usage        — Usage & rate limit tracker
 
 A4D - Sessions
-├── #a4d-myproject    — Active session channel
-└── #a4d-another      — Another session
+├── #a4d-myproject    — New session channel, until Claude Code titles the session
+└── #fix-login-flow   — Renamed after the session's title
 ```
+
+A session channel starts as `#a4d-<directory>`. Once Claude Code gives the session a title (during the first turn),
+the channel is renamed after it, e.g. `#fix-login-flow`, and follows later title changes. Resumed sessions get
+their title right away, and forks keep a `-fork` suffix. A channel you rename yourself keeps your name. Discord allows
+only two renames per channel every 10 minutes, so the bot renames a channel at most once every 5 minutes.
 
 ## Configuration
 
@@ -219,6 +224,7 @@ src/
 │   ├── sessionManager.ts     # SDK query() lifecycle
 │   ├── sessionStore.ts       # Session persistence
 │   ├── eventHandler.ts       # SDK events → Discord
+│   ├── channelTitle.ts       # Session channel follows the session title
 │   ├── streamHandler.ts      # Streaming text/thinking embeds
 │   ├── toolProgress.ts       # Tool execution progress
 │   └── usageTracker.ts       # Rate limit & cost tracking

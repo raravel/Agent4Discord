@@ -35,6 +35,7 @@ import { chunkMessage } from '../formatters/chunker.js';
 import { loadGuildConfig } from '../guild.js';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
+import { syncChannelName } from '../sessions/channelTitle.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
 import { createPermissionCallback } from './permissionHandler.js';
 
@@ -951,6 +952,8 @@ export async function handleResumeStart(interaction: ButtonInteraction): Promise
 
     // Persist to guild config
     saveSessionToGuild(guild.id, channel.id, session.sessionId, state.path, interaction.user.id);
+    // The resumed session already has a title: name the channel after it
+    void syncChannelName(channel as TextChannel, state.selectedSessionId, state.path, false);
 
     // Post and pin status embed with controls
     const statusEmbed = buildStatusEmbed({

@@ -7,6 +7,7 @@ import {
 } from 'discord.js';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
+import { syncChannelName } from '../sessions/channelTitle.js';
 import { getDisplayOverride, setChannelDisplayMode } from '../sessions/displayMode.js';
 import { loadGuildConfig } from '../guild.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
@@ -91,6 +92,8 @@ export async function handleFork(
     );
 
     saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id, session.profile);
+    // Named after the parent session's title, with a -fork suffix
+    void syncChannelName(forkChannel as TextChannel, session.sessionId, session.cwd, false);
 
     // Like profile, effort and permissions, the fork keeps the parent channel's display mode
     const parentDisplay = getDisplayOverride(channel.id);

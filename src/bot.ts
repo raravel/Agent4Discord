@@ -21,6 +21,7 @@ import { handleModelAutocomplete } from './commands/model.js';
 import { handleProfileAutocomplete } from './commands/profile.js';
 import { ensureSharedState, getProfiles, parseProfiles, setProfiles } from './profiles.js';
 import { forgetChannelDisplayMode, loadDisplayOverrides, setDefaultDisplayMode } from './sessions/displayMode.js';
+import { forgetChannelName } from './sessions/channelTitle.js';
 
 export async function startBot(): Promise<void> {
   void checkForUpdates();
@@ -185,6 +186,7 @@ export async function startBot(): Promise<void> {
   // --- Channel delete ---
   client.on(Events.ChannelDelete, async (channel) => {
     if (!channel.isDMBased()) forgetChannelDisplayMode(channel.guildId, channel.id);
+    forgetChannelName(channel.id);
 
     const session = sessionManager.getSession(channel.id);
     if (!session) return;

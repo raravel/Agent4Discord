@@ -11,6 +11,7 @@ import { trackChange, consumeChanges, storeDiffs } from './changeTracker.js';
 import { buildDiffMessage } from '../interactions/diffViewer.js';
 import { getDisplayMode } from './displayMode.js';
 import { CompactProgress } from './compactProgress.js';
+import { syncChannelName } from './channelTitle.js';
 
 // Track typing indicator intervals per channel
 const typingIntervals = new Map<string, ReturnType<typeof setInterval>>();
@@ -467,6 +468,9 @@ export function setupEventHandlers(client: Client): void {
     if (!session) return;
 
     const textChannel = channel as TextChannel;
+
+    // Claude Code titles the session during its first turn; name the channel after it (in the background)
+    void syncChannelName(textChannel, session.sessionId, session.cwd);
 
     // Update the pinned status embed with new cost and extract model name
     let modelName = 'opus';

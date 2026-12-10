@@ -7,6 +7,8 @@ import {
 } from 'discord.js';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
+import { syncChannelName } from '../sessions/channelTitle.js';
+import { getDisplayOverride, setChannelDisplayMode } from '../sessions/displayMode.js';
 import { loadGuildConfig } from '../guild.js';
 import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
 import { createPermissionCallback } from '../interactions/permissionHandler.js';
@@ -55,10 +57,8 @@ export async function handleFork(
   }
 
   // Enforce concurrent session limit
-  const userSessions = sessionManager.getAllSessions().filter(
-    (s) => s.userId === interaction.user.id && s.guildId === guild.id,
-  );
-  if (userSessions.length >= MAX_SESSIONS_PER_USER) {
+  const liveCount = sessionManager.countLiveSessions(interaction.user.id, guild.id);
+  if (liveCount >= MAX_SESSIONS_PER_USER) {
     await interaction.reply({
       content: `You already have ${MAX_SESSIONS_PER_USER} active sessions. Close one before forking.`,
       flags: MessageFlags.Ephemeral,
@@ -87,9 +87,23 @@ export async function handleFork(
       createPermissionCallback(forkChannel as TextChannel, interaction.user.id),
       interaction.client,
       session.permissionMode,
+      session.profile,
+      session.effort,
     );
 
-    saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id);
+    saveSessionToGuild(guild.id, forkChannel.id, session.sessionId, session.cwd, interaction.user.id, session.profile);
+    // Named after the parent session's title, with a -fork suffix
+    void syncChannelName(forkChannel as TextChannel, session.sessionId, session.cwd, false);
+
+    // Like profile, effort and permissions, the fork keeps the parent channel's display mode
+    const parentDisplay = getDisplayOverride(channel.id);
+    if (parentDisplay) {
+      try {
+        setChannelDisplayMode(guild.id, forkChannel.id, parentDisplay);
+      } catch (err) {
+        console.error('[fork] Failed to copy display mode:', err);
+      }
+    }
 
     const statusEmbed = buildStatusEmbed({
       status: 'Session Active (Fork)',
@@ -100,6 +114,8 @@ export async function handleFork(
       costUsd: 0,
       startedAt: new Date().toISOString(),
       permissionMode: session.permissionMode,
+      profile: session.profile,
+      effort: session.effort,
     });
 
     const statusMsg = await forkChannel.send({ embeds: [statusEmbed] });

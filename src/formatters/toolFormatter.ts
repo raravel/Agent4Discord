@@ -1,5 +1,6 @@
 import { AttachmentBuilder } from 'discord.js';
 import type { ThreadChannel } from 'discord.js';
+import { NO_MENTIONS } from './chunker.js';
 
 const DISCORD_MSG_LIMIT = 2000;
 const PREVIEW_LIMIT = 1500;
@@ -108,7 +109,7 @@ export async function sendToThread(
   attachFilename?: string,
 ): Promise<void> {
   if (text.length <= DISCORD_MSG_LIMIT) {
-    await thread.send(text);
+    await thread.send({ content: text, allowedMentions: NO_MENTIONS });
     return;
   }
 
@@ -128,5 +129,5 @@ export async function sendToThread(
   const filename = attachFilename || 'content.txt';
   const attachment = new AttachmentBuilder(Buffer.from(text, 'utf-8'), { name: filename });
 
-  await thread.send({ content: preview, files: [attachment] });
+  await thread.send({ content: preview, files: [attachment], allowedMentions: NO_MENTIONS });
 }

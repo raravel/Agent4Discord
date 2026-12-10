@@ -9,7 +9,8 @@ import { listSessions } from '@anthropic-ai/claude-agent-sdk';
 import { sessionManager } from '../sessions/sessionManager.js';
 import { saveSessionToGuild } from '../sessions/sessionStore.js';
 import { loadGuildConfig } from '../guild.js';
-import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
+import { buildStatusEmbed, COLORS, effortFromEmbed, permissionModeFromEmbed, profileFromEmbed } from '../formatters/embedBuilder.js';
+import { resolveProfileName } from '../profiles.js';
 import { createPermissionCallback } from '../interactions/permissionHandler.js';
 
 /**
@@ -75,6 +76,10 @@ export async function handleResume(interaction: ChatInputCommandInteraction): Pr
   const rawCwd = embed.fields.find((f) => f.name === 'Directory')?.value;
   let sessionId = embed.fields.find((f) => f.name === 'Session ID')?.value;
   const model = embed.fields.find((f) => f.name === 'Model')?.value || 'opus';
+  const profile = resolveProfileName(profileFromEmbed(embed));
+  // Keep the permission mode the session had before it stopped (the embed is the only record of it)
+  const permissionMode = permissionModeFromEmbed(embed);
+  const effort = effortFromEmbed(embed);
 
   if (!rawCwd) {
     await interaction.reply({ content: 'Could not find directory info in the status embed.', flags: MessageFlags.Ephemeral });
@@ -126,10 +131,13 @@ export async function handleResume(interaction: ChatInputCommandInteraction): Pr
       model,
       createPermissionCallback(channel, interaction.user.id),
       interaction.client,
+      permissionMode,
+      profile,
+      effort,
     );
 
     // Persist to guild config
-    saveSessionToGuild(guild.id, channel.id, sessionId, cwd, interaction.user.id);
+    saveSessionToGuild(guild.id, channel.id, sessionId, cwd, interaction.user.id, profile);
 
     // Update the status embed to active
     const updatedEmbed = buildStatusEmbed({
@@ -140,6 +148,9 @@ export async function handleResume(interaction: ChatInputCommandInteraction): Pr
       sessionId,
       costUsd: session.totalCostUsd,
       startedAt: new Date().toISOString(),
+      permissionMode: session.permissionMode,
+      profile,
+      effort: session.effort,
     });
 
     await statusMsg.edit({ embeds: [updatedEmbed] });

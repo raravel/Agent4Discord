@@ -3,7 +3,7 @@ import type { GuildConfig } from '../guild.js';
 import { sessionManager } from './sessionManager.js';
 import { removeSessionFromGuild } from './sessionStore.js';
 import { clearAlwaysAllowed } from '../interactions/permissionHandler.js';
-import { buildStatusEmbed, COLORS } from '../formatters/embedBuilder.js';
+import { buildStatusEmbed, COLORS, effortFromEmbed, profileFromEmbed } from '../formatters/embedBuilder.js';
 
 /**
  * Archive a session channel: stop session, move to archive category, make read-only.
@@ -20,7 +20,9 @@ export async function archiveChannel(
     // 1. Stop session if active
     const session = sessionManager.getSession(channelId);
     if (session) {
-      sessionManager.stopSession(channelId);
+      // removeSession stops the query AND drops it from the in-memory map,
+      // otherwise the stopped session keeps counting toward the user's limit.
+      sessionManager.removeSession(channelId);
       removeSessionFromGuild(session.guildId, channelId);
     }
 
@@ -74,6 +76,8 @@ async function updateStatusEmbedToArchived(channel: TextChannel): Promise<void> 
       costUsd,
       startedAt,
       permissionMode,
+      profile: profileFromEmbed(embed),
+      effort: effortFromEmbed(embed),
     });
 
     await statusMsg.edit({ embeds: [updatedEmbed] });

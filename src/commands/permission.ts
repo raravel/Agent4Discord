@@ -117,6 +117,8 @@ export async function handlePermissionModeChange(
         costUsd: session.totalCostUsd,
         startedAt: embed.fields.find((f) => f.name === 'Started')?.value ?? session.createdAt,
         permissionMode: selected,
+        profile: session.profile,
+        effort: session.effort,
       });
       await statusMsg.edit({ embeds: [updatedEmbed] });
     }

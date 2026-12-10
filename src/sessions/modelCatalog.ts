@@ -1,4 +1,5 @@
 import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk';
+import { EFFORT_LEVELS, type EffortLevel } from './effort.js';
 import { withProbeQuery } from '../utils/probeQuery.js';
 
 /** Discord caps select menus and autocomplete results at 25 entries. */
@@ -26,6 +27,16 @@ export function getModelLabel(value: string): string {
 
 export function isKnownModel(value: string): boolean {
   return getModels().some((m) => m.value === value);
+}
+
+/**
+ * Effort levels the session picker offers for a model: what the CLI reported, none when the model
+ * has no effort support, and every level when unknown (fallback list). The CLI clamps anything unsupported.
+ */
+export function getEffortLevels(model: string): EffortLevel[] {
+  const info = getModels().find((m) => m.value === model);
+  if (info?.supportsEffort === false) return [];
+  return info?.supportedEffortLevels?.length ? info.supportedEffortLevels : [...EFFORT_LEVELS];
 }
 
 /** Model preselected in the session picker: the 'opus' alias when offered, else the first listed. */

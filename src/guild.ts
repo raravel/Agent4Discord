@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { CONFIG_DIR } from './config.js';
+import { CONFIG_DIR, type DisplayMode } from './config.js';
 
 export interface GuildConfig {
   guildId: string;
@@ -14,6 +14,8 @@ export interface GuildConfig {
   initializedAt: string;
   initializedBy: string;
   activeSessions: Record<string, SessionEntry>;
+  /** Per-channel display mode overrides (channelId → mode), set with `/a4d display`. */
+  displayModes?: Record<string, DisplayMode>;
 }
 
 export interface SessionEntry {
@@ -21,6 +23,8 @@ export interface SessionEntry {
   cwd: string;
   createdAt: string;
   userId: string;
+  /** Claude account profile; absent means "default". */
+  profile?: string;
 }
 
 const GUILDS_DIR = path.join(CONFIG_DIR, 'guilds');

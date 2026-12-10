@@ -137,8 +137,8 @@ async function createGuildStructure(
     usageChannelId = ch.id;
 
     // Send initial usage embed with refresh button
-    const { buildUsageEmbed, buildUsageRow } = await import('../sessions/usageTracker.js');
-    const usageMsg = await ch.send({ embeds: [buildUsageEmbed()], components: [buildUsageRow()] });
+    const { buildUsageEmbeds, buildUsageRow } = await import('../sessions/usageTracker.js');
+    const usageMsg = await ch.send({ embeds: buildUsageEmbeds(), components: [buildUsageRow()] });
     usageMessageId = usageMsg.id;
   }
 
@@ -190,5 +190,6 @@ async function createGuildStructure(
     initializedAt: new Date().toISOString(),
     initializedBy: userId,
     activeSessions: existing?.activeSessions ?? {},
+    ...(existing?.displayModes && { displayModes: existing.displayModes }),
   };
 }

@@ -18,10 +18,22 @@ import { checkForUpdates } from './utils/updateCheck.js';
 import { setupAutoArchive } from './sessions/autoArchive.js';
 import { setupModelCatalog } from './sessions/modelCatalog.js';
 import { handleModelAutocomplete } from './commands/model.js';
+import { handleProfileAutocomplete } from './commands/profile.js';
+import { ensureSharedState, getProfiles, parseProfiles, setProfiles } from './profiles.js';
+import { forgetChannelDisplayMode, loadDisplayOverrides, setDefaultDisplayMode } from './sessions/displayMode.js';
+import { forgetChannelName } from './sessions/channelTitle.js';
 
 export async function startBot(): Promise<void> {
   void checkForUpdates();
   const config = loadConfig();
+
+  setProfiles(parseProfiles(config.profiles));
+  ensureSharedState();
+  setDefaultDisplayMode(config.displayMode ?? 'focus');
+  const profileList = getProfiles();
+  if (profileList.length > 1) {
+    console.log(`[profiles] ${profileList.map((p) => `${p.name}${p.configDir ? ` (${p.configDir})` : ''}`).join(', ')}`);
+  }
 
   const client = new Client({
     intents: [
@@ -37,6 +49,11 @@ export async function startBot(): Promise<void> {
 
     // Auto-register slash commands for all guilds
     for (const [guildId] of readyClient.guilds.cache) {
+      try {
+        loadDisplayOverrides(guildId);
+      } catch (err) {
+        console.error(`Failed to load display modes for guild ${guildId}:`, err);
+      }
       try {
         await registerCommands(config.discordClientId, config.discordToken, guildId);
       } catch (err) {
@@ -76,11 +93,13 @@ export async function startBot(): Promise<void> {
       return;
     }
 
-    // Autocomplete (only /a4d model uses it)
+    // Autocomplete (/a4d model and /a4d profile)
     if (interaction.isAutocomplete()) {
       try {
         if (interaction.commandName === 'a4d' && interaction.options.getSubcommand() === 'model') {
           await handleModelAutocomplete(interaction);
+        } else if (interaction.commandName === 'a4d' && interaction.options.getSubcommand() === 'profile') {
+          await handleProfileAutocomplete(interaction);
         }
       } catch (err) {
         console.error('Error handling autocomplete:', err);
@@ -166,6 +185,9 @@ export async function startBot(): Promise<void> {
 
   // --- Channel delete ---
   client.on(Events.ChannelDelete, async (channel) => {
+    if (!channel.isDMBased()) forgetChannelDisplayMode(channel.guildId, channel.id);
+    forgetChannelName(channel.id);
+
     const session = sessionManager.getSession(channel.id);
     if (!session) return;
 

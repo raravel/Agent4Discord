@@ -11,6 +11,7 @@ export function saveSessionToGuild(
   sessionId: string,
   cwd: string,
   userId: string,
+  profile?: string,
 ): void {
   const config = loadGuildConfig(guildId);
   if (!config) {
@@ -22,6 +23,7 @@ export function saveSessionToGuild(
     cwd,
     createdAt: new Date().toISOString(),
     userId,
+    ...(profile && profile !== 'default' && { profile }),
   };
 
   saveGuildConfig(config);

@@ -3,9 +3,13 @@ import type { SDKControlGetUsageResponse } from '@anthropic-ai/claude-agent-sdk'
 
 const usageMock = vi.fn<() => Promise<SDKControlGetUsageResponse>>();
 
+const probeEnvs: (Record<string, string | undefined> | undefined)[] = [];
+
 vi.mock('../src/utils/probeQuery.js', () => ({
-  withProbeQuery: (fn: (q: unknown) => Promise<unknown>) =>
-    fn({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usageMock }),
+  withProbeQuery: (fn: (q: unknown) => Promise<unknown>, opts?: { env?: Record<string, string | undefined> }) => {
+    probeEnvs.push(opts?.env);
+    return fn({ usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usageMock });
+  },
 }));
 vi.mock('../src/sessions/sessionManager.js', () => ({
   sessionManager: { getAllSessions: () => [], on: vi.fn() },
@@ -28,7 +32,10 @@ async function load() {
 }
 
 describe('usageTracker', () => {
-  beforeEach(() => usageMock.mockReset());
+  beforeEach(() => {
+    usageMock.mockReset();
+    probeEnvs.length = 0;
+  });
 
   it('renders plan limits including per-model weekly buckets', async () => {
     usageMock.mockResolvedValue(response({
@@ -71,5 +78,26 @@ describe('usageTracker', () => {
     const { fetchUsage } = await load();
     await Promise.all([fetchUsage(), fetchUsage(), fetchUsage()]);
     expect(usageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks each profile separately and probes with its CLAUDE_CONFIG_DIR', async () => {
+    vi.resetModules();
+    const profiles = await import('../src/profiles.js');
+    profiles.setProfiles(profiles.parseProfiles({ work: '/tmp/claude-work' }));
+    const { fetchAllUsage, buildUsageEmbeds } = await import('../src/sessions/usageTracker.js');
+
+    usageMock
+      .mockResolvedValueOnce(response({ rate_limits: { five_hour: { utilization: 20, resets_at: null } } }))
+      .mockResolvedValueOnce(response({ subscription_type: null, rate_limits_available: false }));
+    await fetchAllUsage();
+
+    expect(probeEnvs[0]).toBeUndefined();
+    expect(probeEnvs[1]?.['CLAUDE_CONFIG_DIR']).toBe('/tmp/claude-work');
+    const [main, work] = buildUsageEmbeds().map((e) => e.toJSON());
+    expect(main.title).toBe('📊 Claude Usage — default');
+    expect(main.fields?.[0].value).toContain('**20%**');
+    expect(work.title).toBe('📊 Claude Usage — work');
+    expect(work.description).toContain('CLAUDE_CONFIG_DIR="/tmp/claude-work" claude');
+    profiles.setProfiles([{ name: profiles.DEFAULT_PROFILE }]);
   });
 });

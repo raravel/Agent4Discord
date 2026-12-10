@@ -12,6 +12,7 @@ import {
   handleModelSelect,
   handleEffortSelect,
   handleDisplayModeCycle,
+  handleDisplayModeSelect,
   handlePermModeSelect,
   handleProfileSelect,
   handleResumeBack,
@@ -108,6 +109,11 @@ export async function routeInteraction(
 
   if (customId === 'a4d:effort:select') {
     await handleEffortSelect(interaction as StringSelectMenuInteraction);
+    return;
+  }
+
+  if (customId === 'a4d:display-mode:select') {
+    await handleDisplayModeSelect(interaction as StringSelectMenuInteraction);
     return;
   }
 

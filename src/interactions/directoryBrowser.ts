@@ -419,7 +419,7 @@ const PERM_LABELS: Record<string, string> = {
 
 const VALID_PERMS: PermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk'];
 
-interface StartPickerState {
+export interface StartPickerState {
   cwd: string;
   model: string;
   perm: PermissionMode;
@@ -430,6 +430,8 @@ interface StartPickerState {
 }
 
 type PickerRow = ActionRowBuilder<MessageActionRowComponentBuilder>;
+/** Discord's limit on component rows in one message. */
+const MAX_PICKER_ROWS = 5;
 
 function pickerRow(...components: MessageActionRowComponentBuilder[]): PickerRow {
   return new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(...components);
@@ -438,10 +440,11 @@ function pickerRow(...components: MessageActionRowComponentBuilder[]): PickerRow
 /**
  * Build the ephemeral session start picker. All choices live in the embed footer so each
  * interaction can rebuild the picker without server-side state.
- * Discord allows at most 5 component rows (model, effort, permissions, account, buttons), so the
- * display mode is a button next to Start/Cancel that cycles through the modes.
+ * Discord allows at most 5 component rows. The display mode gets its own select menu when a row is
+ * free; only when model, effort, permissions and account fill four rows does it fall back to a
+ * button next to Start/Cancel that cycles through the modes.
  */
-function buildStartPicker(state: StartPickerState): {
+export function buildStartPicker(state: StartPickerState): {
   embeds: EmbedBuilder[];
   components: PickerRow[];
 } {
@@ -466,13 +469,25 @@ function buildStartPicker(state: StartPickerState): {
   }
 
   const display = DISPLAY_MODE_INFO[state.display];
-  lines.push(`Display: **${display.label}** (${display.description.toLowerCase()}). Press the Display button to switch.`);
+  // One row stays for the buttons
+  const displayAsMenu = rows.length < MAX_PICKER_ROWS - 1;
+  if (displayAsMenu) {
+    rows.push(pickerRow(buildDisplaySelectMenu(state.display)));
+    lines.push(`Display: **${display.label}** (${display.description.toLowerCase()})`);
+  } else {
+    lines.push(`Display: **${display.label}** (${display.description.toLowerCase()}). Press the Display button to switch.`);
+  }
 
-  rows.push(pickerRow(
+  const buttons = [
     new ButtonBuilder().setCustomId('a4d:model:confirm').setLabel('Start Session').setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('a4d:model:cancel').setLabel('Cancel').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('a4d:display-mode:cycle').setLabel(`Display: ${display.label}`).setEmoji('🔁').setStyle(ButtonStyle.Primary),
-  ));
+  ];
+  if (!displayAsMenu) {
+    buttons.push(
+      new ButtonBuilder().setCustomId('a4d:display-mode:cycle').setLabel(`Display: ${display.label}`).setEmoji('🔁').setStyle(ButtonStyle.Primary),
+    );
+  }
+  rows.push(pickerRow(...buttons));
 
   const footer = [
     state.cwd,
@@ -502,6 +517,20 @@ function buildProfileSelectMenu(selectedProfile: string): StringSelectMenuBuilde
         value: p.name,
         description: (p.configDir ? displayPath(p.configDir) : displayPath(defaultClaudeDir())).slice(0, 100),
         default: p.name === selectedProfile,
+      })),
+    );
+}
+
+function buildDisplaySelectMenu(selected: DisplayMode): StringSelectMenuBuilder {
+  return new StringSelectMenuBuilder()
+    .setCustomId('a4d:display-mode:select')
+    .setPlaceholder('Display mode...')
+    .addOptions(
+      DISPLAY_MODES.map((mode) => ({
+        label: DISPLAY_MODE_INFO[mode].label,
+        value: mode,
+        description: DISPLAY_MODE_INFO[mode].description.slice(0, 100),
+        default: mode === selected,
       })),
     );
 }
@@ -588,7 +617,18 @@ export async function handleProfileSelect(interaction: StringSelectMenuInteracti
 }
 
 /**
- * Handle the Display button -- cycle focus → compact → full.
+ * Handle the Display select menu (shown when the picker has a free row).
+ */
+export async function handleDisplayModeSelect(interaction: StringSelectMenuInteraction): Promise<void> {
+  const selected = interaction.values[0];
+  if (!isDisplayMode(selected)) return;
+
+  const state = parseStartPicker(interaction);
+  await interaction.update(buildStartPicker({ ...state, display: selected }));
+}
+
+/**
+ * Handle the Display button (shown when all picker rows are taken) -- cycle focus → compact → full.
  */
 export async function handleDisplayModeCycle(interaction: ButtonInteraction): Promise<void> {
   const state = parseStartPicker(interaction);

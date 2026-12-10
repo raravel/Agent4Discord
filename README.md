@@ -140,8 +140,9 @@ Each session channel has a display mode that controls how much of a turn it show
 
 Permission prompts appear in every mode, because the turn cannot continue without your answer.
 
-- **When starting a session:** the **Session Start** picker has a **Display** button next to **Start Session**.
-  Press it to cycle focus → compact → full.
+- **When starting a session:** pick it from the **Display** menu of the **Session Start** picker. Discord allows only
+  five rows in the picker, so when the effort and account menus both appear it becomes a **Display** button next to
+  **Start Session** that cycles focus → compact → full.
 - **Per channel, later:** run `/a4d display mode:<focus|compact|full>` in a session channel. `mode:default`
   removes the channel's setting so it follows the bot-wide default again. Run `/a4d display` without an option to
   see the current mode. The setting is saved in the guild config, so it survives restarts, `/a4d resume` and `/a4d profile`,
